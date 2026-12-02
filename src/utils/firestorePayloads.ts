@@ -269,16 +269,26 @@ export function getRoomErrorMessage(error: unknown, fallback: string): string {
   let parsedPath = '';
   let emailVerified: boolean | null = null;
   let userId: string | null = null;
+  let diagnosticCategory = '';
+  let diagnosticDetail = '';
   try {
     const parsed = JSON.parse(message) as {
       error?: unknown;
       operationType?: unknown;
       path?: unknown;
+      diagnosticCategory?: unknown;
+      diagnosticDetail?: unknown;
       authInfo?: { emailVerified?: unknown; userId?: unknown };
     };
     if (typeof parsed.error === 'string') message = parsed.error;
     if (typeof parsed.operationType === 'string') parsedOp = parsed.operationType;
     if (typeof parsed.path === 'string') parsedPath = parsed.path;
+    if (typeof parsed.diagnosticCategory === 'string') {
+      diagnosticCategory = parsed.diagnosticCategory;
+    }
+    if (typeof parsed.diagnosticDetail === 'string') {
+      diagnosticDetail = parsed.diagnosticDetail;
+    }
     if (typeof parsed.authInfo?.emailVerified === 'boolean') {
       emailVerified = parsed.authInfo.emailVerified;
     }
@@ -308,6 +318,15 @@ export function getRoomErrorMessage(error: unknown, fallback: string): string {
   const codeSuffix = displayCode ? ` [${displayCode}]` : '';
   const opTag = parsedOp && parsedPath ? ` (${parsedOp}: ${parsedPath})` : '';
   const rawSnippet = message ? ` — ${message.slice(0, 140)}` : '';
+  const diagSuffix = diagnosticDetail ? ` | ${diagnosticDetail}` : '';
+
+  if (diagnosticCategory === 'PROJECT_OR_DATABASE_MISMATCH') {
+    return `Несовпадение проекта или базы Firestore${opTag}${codeSuffix}${diagSuffix}${rawSnippet}.`;
+  }
+
+  if (diagnosticCategory === 'PAYLOAD_VALIDATION_ERROR') {
+    return `Ошибка структуры payload перед/при записи${opTag}${codeSuffix}${diagSuffix}${rawSnippet}.`;
+  }
 
   if (details.includes('unauthenticated') || code.startsWith('auth/') || (!userId && parsedOp)) {
     if (parsedOp && !userId) {
@@ -321,7 +340,7 @@ export function getRoomErrorMessage(error: unknown, fallback: string): string {
       return `Аккаунт Google не подтверждён${opTag}${codeSuffix}. Подтвердите email и войдите снова${rawSnippet}.`;
     }
     if (parsedOp === 'create') {
-      return `Не удалось создать стол${opTag}${codeSuffix}. Запись отклонена правилами Firestore (или устарели опубликованные правила)${rawSnippet}.`;
+      return `Отказ серверных Security Rules при создании стола${opTag}${codeSuffix}${diagSuffix}${rawSnippet}.`;
     }
     if (parsedOp === 'delete') {
       return `Не удалось удалить стол${opTag}${codeSuffix}. Убедитесь, что стол создали вы и игра ещё не началась${rawSnippet}.`;
@@ -360,13 +379,55 @@ export interface CreateRoomPayloadOptions {
   updatedAt: unknown;
 }
 
+export interface TimestampDebugMeta {
+  valueType: string;
+  constructorName: string;
+  methodName: string | null;
+  matchesServerTimestampSentinel: boolean;
+}
+
+export type CreateRoomDiagnosticCategory =
+  | 'PROJECT_OR_DATABASE_MISMATCH'
+  | 'PAYLOAD_VALIDATION_ERROR'
+  | 'SERVER_RULES_PERMISSION_DENIED'
+  | 'FIRESTORE_WRITE_ERROR';
+
 export interface CreateRoomDebugFields {
+  diagnosticCategory?: CreateRoomDiagnosticCategory;
+  diagnosticMessage?: string;
+  failedStep?: string;
+  targetPath?: string;
+  expectedProjectId?: string;
+  expectedDatabaseId?: string;
+  projectId?: string;
+  databaseId?: string;
   roomCode: string;
   authUid: string;
   emailVerified: boolean;
+  tokenEmailVerified?: boolean;
   hostUid: string;
   hostShortId: string;
   hostName: string;
+  guestUid?: string;
+  guestName?: string;
+  guestShortId?: string;
+  status?: OnlineRoomDoc['status'];
+  winnerUid?: string;
+  createdAtMeta?: TimestampDebugMeta;
+  updatedAtMeta?: TimestampDebugMeta;
+  rawErrorCode?: string | null;
+  rawErrorName?: string | null;
+  rawErrorMessage?: string | null;
+  rawErrorStack?: string | null;
+  docKeys?: string[];
+  nestedKeys?: {
+    config: string[];
+    round: string[];
+    scores: string[];
+    board: string[];
+    combos: string[];
+    flags: string[];
+  };
   config: OnlineRoomDoc['config'];
   round: OnlineRoomDoc['round'];
   scores: OnlineRoomDoc['scores'];

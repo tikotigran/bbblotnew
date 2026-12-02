@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Layers, ZapOff, Users, Bot, KeyRound, Trash2 } from 'lucide-react';
+import { Layers, ZapOff, Users, Bot, KeyRound, Trash2, Copy, Check } from 'lucide-react';
 import { GameState } from '../types';
 import { OnlineRoomDoc, UserProfile } from '../utils/firestorePayloads';
 
@@ -49,6 +49,30 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [mobileTab, setMobileTab] = useState<'rooms' | 'create'>('rooms');
   const [createMode, setCreateMode] = useState<'friend' | 'ai'>('friend');
   const [joinCode, setJoinCode] = useState(initialJoinCode);
+  const [copiedActionError, setCopiedActionError] = useState(false);
+  const [copiedRoomsError, setCopiedRoomsError] = useState(false);
+
+  const copyTextToClipboard = async (text: string, onDone: (ok: boolean) => void) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      onDone(true);
+      setTimeout(() => onDone(false), 2000);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        onDone(true);
+        setTimeout(() => onDone(false), 2000);
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+  };
 
   useEffect(() => {
     if (initialJoinCode) {
@@ -107,16 +131,26 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         {roomsError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 px-3 sm:px-4 py-2 bg-rose-950/50 border-b border-rose-400/20 text-xs text-rose-100"
+            className="flex items-center justify-between gap-3 px-3 sm:px-4 py-2 bg-rose-950/50 border-b border-rose-400/20 text-xs text-rose-100 select-text"
           >
-            <span className="min-w-0 flex-1 leading-relaxed">{roomsError}</span>
-            <button
-              type="button"
-              onClick={onRetryRooms}
-              className="shrink-0 underline underline-offset-2 hover:text-white"
-            >
-              Повторить
-            </button>
+            <span className="min-w-0 flex-1 leading-relaxed select-text">{roomsError}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void copyTextToClipboard(roomsError, setCopiedRoomsError)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/30 text-[11px] font-semibold text-rose-100 cursor-pointer"
+              >
+                {copiedRoomsError ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedRoomsError ? 'Скопировано' : 'Копировать'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onRetryRooms}
+                className="shrink-0 underline underline-offset-2 hover:text-white cursor-pointer"
+              >
+                Повторить
+              </button>
+            </div>
           </div>
         )}
 
@@ -547,23 +581,38 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
           {roomActionError && (
             <div
               role="alert"
-              className="px-3 py-2 rounded-lg bg-rose-500/15 border border-rose-500/35 text-[11px] text-rose-200 leading-relaxed space-y-2"
+              className="px-3 py-2 rounded-lg bg-rose-500/15 border border-rose-500/35 text-[11px] text-rose-200 leading-relaxed space-y-2 select-text"
             >
               <div className="flex items-start justify-between gap-2">
-                <span className="break-words">{roomActionError}</span>
-                {onDismissRoomActionError && (
+                <span className="break-words select-text">{roomActionError}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={onDismissRoomActionError}
-                    aria-label="Скрыть ошибку"
-                    className="text-rose-300 hover:text-white font-bold shrink-0 cursor-pointer"
+                    onClick={() => {
+                      const fullText = roomActionDebug
+                        ? `${roomActionError}\n\n${roomActionDebug}`
+                        : roomActionError;
+                      void copyTextToClipboard(fullText, setCopiedActionError);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/30 text-[10px] font-semibold text-rose-100 cursor-pointer"
                   >
-                    ×
+                    {copiedActionError ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedActionError ? 'Скопировано' : 'Копировать'}</span>
                   </button>
-                )}
+                  {onDismissRoomActionError && (
+                    <button
+                      type="button"
+                      onClick={onDismissRoomActionError}
+                      aria-label="Скрыть ошибку"
+                      className="text-rose-300 hover:text-white font-bold shrink-0 cursor-pointer px-1"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
               </div>
               {roomActionDebug && (
-                <pre className="max-h-36 overflow-auto rounded bg-black/40 border border-rose-400/20 p-2 text-[10px] font-mono text-rose-100 whitespace-pre-wrap break-all">
+                <pre className="max-h-36 overflow-auto rounded bg-black/40 border border-rose-400/20 p-2 text-[10px] font-mono text-rose-100 whitespace-pre-wrap break-all select-text">
                   {roomActionDebug}
                 </pre>
               )}

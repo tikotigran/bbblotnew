@@ -12,6 +12,7 @@ import {
   serverTimestamp,
   Unsubscribe,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { Card, Combination, Rank, Suit, TrumpType } from '../types';
 import { createDeck, calculateRoundScore, resolveTrick } from '../logic/gameLogic';
@@ -79,14 +80,40 @@ const requireAuthenticatedUser = async (actionLabel: string) => {
   if (typeof auth.authStateReady === 'function') {
     await auth.authStateReady();
   }
-  const currentUser = auth.currentUser;
+
+  let currentUser = auth.currentUser;
+
   if (!currentUser) {
     throw new RoomActionError(`Войдите через Google, чтобы ${actionLabel}`);
   }
-  if (currentUser.emailVerified === false) {
-    throw new RoomActionError(`Подтвердите email в Google-аккаунте, чтобы ${actionLabel}`);
+
+  await currentUser.reload();
+  currentUser = auth.currentUser;
+
+  if (!currentUser) {
+    throw new RoomActionError('Сессия пользователя потеряна');
   }
-  await currentUser.getIdToken();
+
+  if (!currentUser.emailVerified) {
+    throw new RoomActionError(`Подтвердите email, чтобы ${actionLabel}`);
+  }
+
+  const tokenResult = await currentUser.getIdTokenResult(true);
+
+  console.log('[Auth diagnostics]', {
+    uid: currentUser.uid,
+    emailVerified: currentUser.emailVerified,
+    tokenEmailVerified: tokenResult.claims.email_verified,
+    authTime: tokenResult.authTime,
+    issuedAtTime: tokenResult.issuedAtTime,
+  });
+
+  if (tokenResult.claims.email_verified !== true) {
+    throw new RoomActionError(
+      'Firebase ID Token не содержит подтверждения email. Перезайдите в аккаунт.'
+    );
+  }
+
   return currentUser;
 };
 
@@ -100,7 +127,7 @@ export const createOnlineRoom = async (
   const path = `rooms/${roomCode}`;
   const ref = doc(db, 'rooms', roomCode);
 
-  const payload: OnlineRoomDoc = buildInitialOnlineRoomPayload({
+  const docData: OnlineRoomDoc = buildInitialOnlineRoomPayload({
     roomCode,
     hostUid: activeUid,
     hostNickname: host.nickname,
@@ -114,38 +141,176 @@ export const createOnlineRoom = async (
     updatedAt: serverTimestamp(),
   });
 
-  const ruleViolations = validateCreateRoomPayload(payload, roomCode, activeUid);
-  console.log('[createOnlineRoom] payload:', {
-    ...payload,
-    authUid: activeUid,
-    emailVerified: currentUser.emailVerified,
+  const expectedProjectId = firebaseConfig.projectId;
+  const expectedDatabaseId = firebaseConfig.firestoreDatabaseId;
+  const clientProjectId = db.app.options.projectId || '';
+  const internalDb = db as unknown as {
+    _databaseId?: { projectId?: string; database?: string };
+  };
+  const clientDatabaseId = internalDb._databaseId?.database || '';
+  const internalProjectId = internalDb._databaseId?.projectId || clientProjectId;
+  const projectMatches =
+    clientProjectId === expectedProjectId && internalProjectId === expectedProjectId;
+  const databaseMatches = clientDatabaseId === expectedDatabaseId;
+
+  const docKeys = Object.keys(docData);
+  const nestedKeys = {
+    config: Object.keys(docData.config),
+    round: Object.keys(docData.round),
+    scores: Object.keys(docData.scores),
+    board: Object.keys(docData.board),
+    combos: Object.keys(docData.combos),
+    flags: Object.keys(docData.flags),
+  };
+  const ruleViolations = validateCreateRoomPayload(docData, roomCode, activeUid);
+
+  const inspectTimestampField = (val: unknown) => {
+    const rec =
+      typeof val === 'object' && val !== null
+        ? (val as { _methodName?: unknown; isEqual?: (other: unknown) => boolean; constructor?: { name?: string } })
+        : null;
+    const refSentinel = serverTimestamp();
+    let matchesSentinel = false;
+    try {
+      matchesSentinel = typeof rec?.isEqual === 'function' ? Boolean(rec.isEqual(refSentinel)) : false;
+    } catch {
+      matchesSentinel = false;
+    }
+    return {
+      valueType: typeof val,
+      constructorName: rec?.constructor?.name || typeof val,
+      methodName: typeof rec?._methodName === 'string' ? rec._methodName : null,
+      matchesServerTimestampSentinel: matchesSentinel,
+    };
+  };
+
+  const createdAtMeta = inspectTimestampField(docData.createdAt);
+  const updatedAtMeta = inspectTimestampField(docData.updatedAt);
+
+  if (!createdAtMeta.matchesServerTimestampSentinel) {
+    ruleViolations.push('createdAt is not serverTimestamp() sentinel');
+  }
+  if (!updatedAtMeta.matchesServerTimestampSentinel) {
+    ruleViolations.push('updatedAt is not serverTimestamp() sentinel');
+  }
+
+  console.log('[createOnlineRoom] step 1/1 (only operation): setDoc', path, {
+    expectedProjectId,
+    expectedDatabaseId,
+    projectId: clientProjectId,
+    databaseId: clientDatabaseId,
+    projectMatches,
+    databaseMatches,
+    internalDatabaseId: internalDb._databaseId ?? null,
+    authUid: auth.currentUser?.uid ?? null,
+    emailVerified: auth.currentUser?.emailVerified ?? null,
+    path,
+    createdAtMeta,
+    updatedAtMeta,
+    docKeys,
+    nestedKeys,
     ruleViolations,
   });
+  console.log('[createOnlineRoom] docData (exact setDoc payload):', docData);
 
   try {
-    await setDoc(ref, payload);
+    await setDoc(ref, docData);
     return roomCode;
   } catch (error) {
+    const errObj =
+      typeof error === 'object' && error !== null
+        ? (error as {
+            code?: unknown;
+            name?: unknown;
+            message?: unknown;
+            stack?: unknown;
+            customData?: unknown;
+          })
+        : null;
+    const rawErrorCode = typeof errObj?.code === 'string' ? errObj.code : null;
+    const rawErrorName = typeof errObj?.name === 'string' ? errObj.name : null;
+    const rawErrorMessage =
+      typeof errObj?.message === 'string' ? errObj.message : String(error);
+    const rawErrorStack = typeof errObj?.stack === 'string' ? errObj.stack : null;
+
+    let diagnosticCategory: CreateRoomDebugFields['diagnosticCategory'] = 'FIRESTORE_WRITE_ERROR';
+    let diagnosticMessage = `Ошибка Firestore (${rawErrorCode || 'unknown'}): ${rawErrorMessage}`;
+
+    if (!projectMatches || !databaseMatches) {
+      diagnosticCategory = 'PROJECT_OR_DATABASE_MISMATCH';
+      diagnosticMessage = `Ожидались project=${expectedProjectId}, db=${expectedDatabaseId}; фактически project=${internalProjectId || 'none'}, db=${clientDatabaseId || '(default)/none'}`;
+    } else if (ruleViolations.length > 0) {
+      diagnosticCategory = 'PAYLOAD_VALIDATION_ERROR';
+      diagnosticMessage = `Нарушения структуры payload: ${ruleViolations.join('; ')}`;
+    } else if (
+      rawErrorCode === 'permission-denied' ||
+      rawErrorMessage.toLowerCase().includes('permission')
+    ) {
+      diagnosticCategory = 'SERVER_RULES_PERMISSION_DENIED';
+      diagnosticMessage = `Клиентский payload (17 полей + serverTimestamp) и проект/база (${clientProjectId} / ${clientDatabaseId}) валидны; отказ получен от серверных Security Rules базы "${clientDatabaseId}"`;
+    }
+
+    console.error('[createOnlineRoom] raw Firestore error object:', {
+      diagnosticCategory,
+      diagnosticMessage,
+      code: rawErrorCode,
+      name: rawErrorName,
+      message: rawErrorMessage,
+      stack: rawErrorStack,
+      customData: errObj?.customData ?? null,
+      rawError: error,
+    });
+
     const debugFields: CreateRoomDebugFields = {
+      diagnosticCategory,
+      diagnosticMessage,
+      failedStep: `setDoc(${path}) [no writeBatch, no hands write, no users update]`,
+      targetPath: path,
+      expectedProjectId,
+      expectedDatabaseId,
+      projectId: clientProjectId,
+      databaseId: clientDatabaseId,
       roomCode,
       authUid: activeUid,
       emailVerified: currentUser.emailVerified,
-      hostUid: payload.hostUid,
-      hostShortId: payload.hostShortId,
-      hostName: payload.hostName,
-      config: payload.config,
-      round: payload.round,
-      scores: payload.scores,
-      board: payload.board,
-      combos: payload.combos,
-      flags: payload.flags,
+      tokenEmailVerified: true,
+      hostUid: docData.hostUid,
+      hostShortId: docData.hostShortId,
+      hostName: docData.hostName,
+      guestUid: docData.guestUid,
+      guestName: docData.guestName,
+      guestShortId: docData.guestShortId,
+      status: docData.status,
+      winnerUid: docData.winnerUid,
+      createdAtMeta,
+      updatedAtMeta,
+      rawErrorCode,
+      rawErrorName,
+      rawErrorMessage,
+      rawErrorStack,
+      docKeys,
+      nestedKeys,
+      config: docData.config,
+      round: docData.round,
+      scores: docData.scores,
+      board: docData.board,
+      combos: docData.combos,
+      flags: docData.flags,
       ruleViolations,
     };
-    console.error('[createOnlineRoom] catch debugFields:', debugFields);
+    console.error('[createOnlineRoom] failed at step:', debugFields.failedStep, debugFields);
     try {
       handleFirestoreError(error, OperationType.CREATE, path);
     } catch (wrappedErr) {
-      if (typeof wrappedErr === 'object' && wrappedErr !== null) {
+      if (wrappedErr instanceof Error) {
+        try {
+          const parsed = JSON.parse(wrappedErr.message) as Record<string, unknown>;
+          parsed.diagnosticCategory = diagnosticCategory;
+          parsed.diagnosticDetail = diagnosticMessage;
+          wrappedErr.message = JSON.stringify(parsed);
+        } catch {
+          // Keep original wrappedErr.message if not JSON.
+        }
         (wrappedErr as Error & { roomDebug?: CreateRoomDebugFields }).roomDebug = debugFields;
       }
       throw wrappedErr;

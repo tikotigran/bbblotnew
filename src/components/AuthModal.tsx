@@ -54,10 +54,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
           ? err.code
           : '';
+      const currentHost =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? ` (${window.location.hostname})`
+          : '';
       const messages: Record<string, string> = {
         'auth/popup-closed-by-user': 'Окно входа было закрыто. Попробуйте ещё раз.',
         'auth/popup-blocked': 'Браузер заблокировал окно входа. Разрешите всплывающие окна для этого сайта.',
-        'auth/unauthorized-domain': 'Домен сайта не разрешён в Firebase. Добавьте текущий домен в Firebase Console → Authentication → Settings → Authorized domains.',
+        'auth/unauthorized-domain': `Домен сайта${currentHost} не разрешён в Firebase. Добавьте его в Firebase Console → Authentication → Settings → Authorized domains.`,
         'auth/operation-not-allowed': 'Вход через Google отключён. Включите Google в Firebase Console → Authentication → Sign-in method.',
         'auth/network-request-failed': 'Не удалось подключиться к Firebase. Проверьте интернет-соединение и попробуйте ещё раз.',
         'auth/too-many-requests': 'Слишком много попыток входа. Подождите немного и попробуйте снова.',
@@ -136,7 +140,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </div>
 
         {error && (
-          <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300">
+          <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 select-text">
             {error}
           </div>
         )}

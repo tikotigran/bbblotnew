@@ -46,7 +46,7 @@ service cloud.firestore {
     }
 
     function isValidOptionalId(id) {
-      return id is string && id.size() <= 128 && (id == '' || id.matches('^[a-zA-Z0-9_-]+$'));
+      return id is string && id.size() <= 128 && id.matches('^$|^[a-zA-Z0-9_-]+$');
     }
 
     function isValidShortId(id) {
@@ -54,7 +54,7 @@ service cloud.firestore {
     }
 
     function isValidOptionalShortId(id) {
-      return id is string && id.size() <= 12 && (id == '' || id.matches('^[0-9]{7}$'));
+      return id is string && id.size() <= 12 && id.matches('^$|^[0-9]{7}$');
     }
 
     function isValidCardMap(card) {
@@ -102,11 +102,11 @@ service cloud.firestore {
           'allowHighCombos', 'allCombinationsDisabled', 'turnTimeLimit'
         ])
         && cfg.tableId is number && cfg.tableId >= 100000 && cfg.tableId <= 2147483647
-        && cfg.gameLimit is number && cfg.gameLimit in [51, 101, 151]
+        && cfg.gameLimit in [51, 101, 151]
         && cfg.betAmount is number && cfg.betAmount >= 1000 && cfg.betAmount <= 100000
         && cfg.allowHighCombos is bool
         && cfg.allCombinationsDisabled is bool
-        && cfg.turnTimeLimit is number && cfg.turnTimeLimit in [15, 20, 30];
+        && cfg.turnTimeLimit in [15, 20, 30];
     }
 
     function isValidRoomRound(rnd) {
@@ -120,15 +120,13 @@ service cloud.firestore {
           'trump', 'bidderRole', 'lastWinnerRole', 'pendingExtraDrawRole'
         ])
         && rnd.roundNumber is number && rnd.roundNumber >= 0 && rnd.roundNumber <= 100
-        && rnd.dealerRole is string && rnd.dealerRole.size() <= 8 && rnd.dealerRole in ['host', 'guest']
-        && rnd.turnRole is string && rnd.turnRole.size() <= 8 && rnd.turnRole in ['host', 'guest']
-        && rnd.phase is string && rnd.phase.size() <= 24
+        && rnd.dealerRole in ['host', 'guest']
+        && rnd.turnRole in ['host', 'guest']
         && rnd.phase in ['OFFERING_TRUMP', 'SUIT_SELECTION', 'PLAYING', 'RESULT', 'GAME_OVER']
-        && rnd.trump is string && rnd.trump.size() <= 16
         && rnd.trump in ['', 'HEARTS', 'DIAMONDS', 'CLUBS', 'SPADES', 'NO_TRUMP']
-        && rnd.bidderRole is string && rnd.bidderRole.size() <= 8 && rnd.bidderRole in ['', 'host', 'guest']
-        && rnd.lastWinnerRole is string && rnd.lastWinnerRole.size() <= 8 && rnd.lastWinnerRole in ['', 'host', 'guest']
-        && rnd.pendingExtraDrawRole is string && rnd.pendingExtraDrawRole.size() <= 8 && rnd.pendingExtraDrawRole in ['', 'host', 'guest'];
+        && rnd.bidderRole in ['', 'host', 'guest']
+        && rnd.lastWinnerRole in ['', 'host', 'guest']
+        && rnd.pendingExtraDrawRole in ['', 'host', 'guest'];
     }
 
     function isValidRoomScores(sc) {
@@ -161,11 +159,9 @@ service cloud.firestore {
         ])
         && (brd.offeredCard == null || isValidCardMap(brd.offeredCard))
         && brd.deck is list && brd.deck.size() <= 24
-        && (brd.deck.size() == 0 || isValidCardMap(brd.deck[0]))
         && (brd.trickHostCard == null || isValidCardMap(brd.trickHostCard))
         && (brd.trickGuestCard == null || isValidCardMap(brd.trickGuestCard))
         && brd.playedCards is list && brd.playedCards.size() <= 8
-        && (brd.playedCards.size() == 0 || brd.playedCards[0] is map)
         && (brd.roundBreakdown == null || (brd.roundBreakdown is map && brd.roundBreakdown.size() <= 6));
     }
 
@@ -178,13 +174,9 @@ service cloud.firestore {
           'hostAnnounced', 'guestAnnounced', 'hostDeclared', 'guestDeclared'
         ])
         && cmb.hostAnnounced is list && cmb.hostAnnounced.size() <= 4
-        && (cmb.hostAnnounced.size() == 0 || cmb.hostAnnounced[0] is map)
         && cmb.guestAnnounced is list && cmb.guestAnnounced.size() <= 4
-        && (cmb.guestAnnounced.size() == 0 || cmb.guestAnnounced[0] is map)
         && cmb.hostDeclared is list && cmb.hostDeclared.size() <= 4
-        && (cmb.hostDeclared.size() == 0 || cmb.hostDeclared[0] is map)
-        && cmb.guestDeclared is list && cmb.guestDeclared.size() <= 4
-        && (cmb.guestDeclared.size() == 0 || cmb.guestDeclared[0] is map);
+        && cmb.guestDeclared is list && cmb.guestDeclared.size() <= 4;
     }
 
     function isValidRoomFlags(flg) {
@@ -227,7 +219,6 @@ service cloud.firestore {
         && isValidOptionalId(data.guestUid)
         && data.guestName is string && data.guestName.size() <= 24
         && isValidOptionalShortId(data.guestShortId)
-        && data.status is string && data.status.size() <= 16
         && data.status in ['waiting', 'playing', 'finished']
         && isValidOptionalId(data.winnerUid)
         && isValidRoomConfig(data.config)
@@ -249,7 +240,6 @@ service cloud.firestore {
         && isValidRoomCode(data.roomId)
         && data.roomId == roomId
         && data.cards is list && data.cards.size() <= 8
-        && (data.cards.size() == 0 || isValidCardMap(data.cards[0]))
         && isTimestampOrServerTime(data.updatedAt);
     }
 
