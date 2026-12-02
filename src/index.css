@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme {
+  --color-vivaro-pink: #e91e63;
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-card: 'Barlow Condensed', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+:root {
+  --bg-dark: #252934;
+  --panel-bg: #222632;
+  --accent: #e91e63;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-dark);
+  color: #f1f5f9;
+  font-family: var(--font-sans);
+  overflow: hidden;
+  height: 100vh;
+  width: 100vw;
+  user-select: none;
+}
+
+.vivaro-table-bg {
+  background: radial-gradient(ellipse at 50% 48%, #585d6c 0%, #414654 48%, #2a2e39 100%);
+}
+
+.btn-vivaro {
+  background: var(--accent);
+  color: white;
+  border-radius: 10px;
+  font-weight: 700;
+  transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 4px 14px rgba(233, 30, 99, 0.35);
+}
+
+.btn-vivaro:hover {
+  background: #d81b60;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(233, 30, 99, 0.45);
+}
+
+.btn-vivaro:active {
+  transform: translateY(0);
+}
+
+.font-card {
+  font-family: var(--font-card);
+}
+
+/* Custom subtle scrollbars for lobby table */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
