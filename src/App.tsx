@@ -1018,7 +1018,7 @@ export default function App() {
         activeState.turn !== 'player' ||
         activeState.currentTrick.player ||
         activeState.isShowingCombo ||
-        (isOnline && onlineRoom?.pendingExtraDrawRole)
+        (isOnline && onlineRoom?.round.pendingExtraDrawRole)
       ) {
         return;
       }
@@ -1624,7 +1624,7 @@ export default function App() {
   useEffect(() => {
     if (!settings.botsEnabled || !settings.botAutoPlay || currentScreen !== 'GAME') return;
     if (isOnline && onlineRoom?.status !== 'playing') return;
-    if (isOnline && onlineRoom?.pendingExtraDrawRole) return;
+    if (isOnline && onlineRoom?.round.pendingExtraDrawRole) return;
     if (activeState.turn !== 'player' || activeState.isShowingCombo) return;
 
     if (
