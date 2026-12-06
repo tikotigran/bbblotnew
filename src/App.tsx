@@ -2031,7 +2031,9 @@ export default function App() {
         err,
         'Не удалось войти в стол. Проверьте код и попробуйте снова.'
       );
+      const debugSummary = extractRoomDebugSummary(err);
       setRoomActionError(detailedMsg);
+      setRoomActionDebug(debugSummary ? JSON.stringify(debugSummary, null, 2) : null);
       showToast(detailedMsg);
     } finally {
       setRoomAction(null);

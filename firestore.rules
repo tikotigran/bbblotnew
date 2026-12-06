@@ -301,16 +301,8 @@ service cloud.firestore {
             && request.auth.uid != existing().hostUid
             && incoming().guestUid == request.auth.uid
             && incoming().status in ['waiting', 'playing']
-            && incoming().winnerUid == existing().winnerUid
-            && incoming().combos == existing().combos
-            && incoming().round.roundNumber == 0
-            && incoming().scores.hostScore == 0
-            && incoming().scores.guestScore == 0
-            && incoming().scores.hostRoundScore == 0
-            && incoming().scores.guestRoundScore == 0
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'guestUid', 'guestName', 'guestShortId', 'status',
-              'round', 'board', 'scores', 'flags', 'updatedAt'
+              'guestUid', 'guestName', 'guestShortId', 'status', 'updatedAt'
             ])
           )
           ||

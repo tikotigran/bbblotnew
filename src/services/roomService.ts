@@ -348,6 +348,17 @@ export const joinOnlineRoom = async (
     ? guest.shortId
     : deriveShortIdFromUid(activeUid);
 
+  let debugSnapshot: Record<string, unknown> = {
+    projectId: db.app.options.projectId || '',
+    databaseId:
+      (db as unknown as { _databaseId?: { database?: string } })._databaseId?.database || '',
+    roomCode,
+    authUid: activeUid,
+    emailVerified: currentUser.emailVerified,
+    guestName: sanitizeNickname(guest.nickname) || 'Игрок 2',
+    guestShortId: safeShortId,
+  };
+
   try {
     await runTransaction(db, async (tx) => {
       let snap;
@@ -366,6 +377,14 @@ export const joinOnlineRoom = async (
         throw new RoomActionError('Этот стол устарел и больше недоступен');
       }
       const room = raw;
+      debugSnapshot = {
+        ...debugSnapshot,
+        existingStatus: room.status,
+        existingHostUid: room.hostUid,
+        existingGuestUid: room.guestUid,
+        existingUpdatedAtMs: getTimestampMillis(room.updatedAt),
+        isSameUserAsHost: room.hostUid === activeUid,
+      };
       if (room.hostUid === activeUid || room.guestUid === activeUid) {
         if (room.status === 'finished') {
           throw new RoomActionError('Эта игра уже завершена');
@@ -402,13 +421,21 @@ export const joinOnlineRoom = async (
       try {
         const parsed = JSON.parse(error.message) as { operationType?: string };
         if (parsed.operationType) {
+          (error as Error & { roomDebug?: unknown }).roomDebug = debugSnapshot;
           throw error;
         }
       } catch (parseErr) {
         if (parseErr === error) throw error;
       }
     }
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    try {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    } catch (wrappedErr) {
+      if (wrappedErr instanceof Error) {
+        (wrappedErr as Error & { roomDebug?: unknown }).roomDebug = debugSnapshot;
+      }
+      throw wrappedErr;
+    }
   }
 };
 
