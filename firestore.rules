@@ -290,8 +290,7 @@ service cloud.firestore {
         && incoming().roomCode == existing().roomCode
         && incoming().hostUid == existing().hostUid
         && incoming().hostShortId == existing().hostShortId
-        && incoming().config == existing().config
-        && !incoming().diff(existing()).affectedKeys().hasAny(['createdAt'])
+        && !incoming().diff(existing()).affectedKeys().hasAny(['createdAt', 'config'])
         && isIncomingServerTime(incoming().updatedAt)
         && (
           // Action 1: Any verified player joins an open waiting room
@@ -301,8 +300,10 @@ service cloud.firestore {
             && request.auth.uid != existing().hostUid
             && incoming().guestUid == request.auth.uid
             && incoming().status in ['waiting', 'playing']
+            && incoming().winnerUid == existing().winnerUid
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'guestUid', 'guestName', 'guestShortId', 'status', 'updatedAt'
+              'guestUid', 'guestName', 'guestShortId', 'status',
+              'round', 'board', 'scores', 'flags', 'updatedAt'
             ])
           )
           ||
