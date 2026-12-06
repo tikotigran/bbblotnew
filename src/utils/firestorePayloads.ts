@@ -105,7 +105,7 @@ export const SHORT_ID_PATTERN = /^[0-9]{7}$/;
 export const ROOM_CODE_PATTERN = /^[a-zA-Z0-9_-]{4,16}$/;
 export const AVATAR_IDS: AvatarTheme[] = ['classic', 'emerald', 'crimson', 'gold'];
 export const WAITING_ROOM_HEARTBEAT_MS = 12_000;
-export const WAITING_ROOM_TTL_MS = 45_000;
+export const WAITING_ROOM_TTL_MS = 120_000;
 
 export function getTimestampMillis(ts: unknown): number | null {
   if (ts == null) return null;

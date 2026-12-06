@@ -256,6 +256,9 @@ export default function App() {
   const [onlineRoomCode, setOnlineRoomCode] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoomDoc | null>(null);
   const [onlineHand, setOnlineHand] = useState<CardType[]>([]);
+  const [onlineRoomError, setOnlineRoomError] = useState<string | null>(null);
+  const [onlineRoomRetryNonce, setOnlineRoomRetryNonce] = useState(0);
+  const [copiedRoomError, setCopiedRoomError] = useState(false);
   const [pendingInviteCode, setPendingInviteCode] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       const code = new URLSearchParams(window.location.search).get('room');
@@ -373,30 +376,59 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !firebaseUser || !onlineRoomCode) {
       setOnlineRoom(null);
+      setOnlineRoomError(null);
+      return;
+    }
+    const unsubRoom = subscribeOnlineRoom(
+      onlineRoomCode,
+      (room, meta) => {
+        if (room) {
+          setOnlineRoom(room);
+          setOnlineRoomError(null);
+          return;
+        }
+        // Ignore transient empty cache snapshots while server sync is pending.
+        if (meta?.fromCache) {
+          return;
+        }
+        setOnlineRoom(null);
+        setOnlineRoomError('Стол не найден в Firestore или был закрыт.');
+      },
+      (error) => {
+        const msg = getRoomErrorMessage(error, 'Не удалось загрузить игровой стол.');
+        setOnlineRoomError(msg);
+        showToast(msg);
+      }
+    );
+    return () => {
+      unsubRoom();
+    };
+  }, [authReady, firebaseUser, onlineRoomCode, onlineRoomRetryNonce, showToast]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !firebaseUser ||
+      !onlineRoomCode ||
+      onlineRoom?.status !== 'playing'
+    ) {
       setOnlineHand([]);
       return;
     }
-    const reportRoomError = (error: unknown) => {
-      showToast(getRoomErrorMessage(error, 'Не удалось загрузить игровой стол.'));
-    };
-    const unsubRoom = subscribeOnlineRoom(
-      onlineRoomCode,
-      (room) => {
-        setOnlineRoom(room);
-      },
-      reportRoomError
-    );
     const unsubHand = subscribeMyOnlineHand(
       onlineRoomCode,
       firebaseUser.uid,
       (cards) => setOnlineHand(cards),
-      reportRoomError
+      (error) => {
+        const msg = getRoomErrorMessage(error, 'Не удалось загрузить карты на руке.');
+        setOnlineRoomError(msg);
+        showToast(msg);
+      }
     );
     return () => {
-      unsubRoom();
       unsubHand();
     };
-  }, [authReady, firebaseUser, onlineRoomCode, showToast]);
+  }, [authReady, firebaseUser, onlineRoomCode, onlineRoom?.status, onlineRoomRetryNonce, showToast]);
 
   const isOnline = Boolean(onlineRoomCode && onlineRoom);
   const myRole: RoomRole =
@@ -480,6 +512,7 @@ export default function App() {
     setRoomAction('joining');
     joinOnlineRoom(code, userProfile)
       .then((joinedCode) => {
+        setOnlineRoomError(null);
         setOnlineRoomCode(joinedCode);
         setCurrentScreen('GAME');
         setAuthModalOpen(false);
@@ -491,7 +524,12 @@ export default function App() {
         showToast(`Вы подключились к столу ${joinedCode}`);
       })
       .catch((err) => {
-        showToast(getRoomErrorMessage(err, 'Не удалось войти в стол. Проверьте код и попробуйте снова.'));
+        const msg = getRoomErrorMessage(
+          err,
+          'Не удалось войти в стол. Проверьте код и попробуйте снова.'
+        );
+        setRoomActionError(msg);
+        showToast(msg);
       })
       .finally(() => setRoomAction(null));
   }, [pendingInviteCode, authReady, firebaseUser, userProfile, showToast]);
@@ -1854,6 +1892,7 @@ export default function App() {
       setOnlineRoomCode(null);
       setOnlineRoom(null);
       setOnlineHand([]);
+      setOnlineRoomError(null);
     } else if (onlineRoomCode) {
       void cancelWaitingOnlineRoom(onlineRoomCode, firebaseUser?.uid).catch((err) =>
         showToast(getRoomErrorMessage(err, 'Не удалось закрыть стол.'))
@@ -1861,6 +1900,7 @@ export default function App() {
       setOnlineRoomCode(null);
       setOnlineRoom(null);
       setOnlineHand([]);
+      setOnlineRoomError(null);
     }
     setCurrentScreen('LOBBY');
   }, [isOnline, onlineRoom, onlineRoomCode, myRole, firebaseUser?.uid, exitGameImmersiveMode, showToast]);
@@ -1872,6 +1912,9 @@ export default function App() {
     }
     enterGameImmersiveMode();
     setOnlineRoomCode(null);
+    setOnlineRoom(null);
+    setOnlineHand([]);
+    setOnlineRoomError(null);
     setCurrentScreen('GAME');
     startNewRound({
       tableId: Math.floor(1000000000 + Math.random() * 900000000),
@@ -1880,7 +1923,10 @@ export default function App() {
 
   const handleOpenOwnRoom = (code: string) => {
     enterGameImmersiveMode();
+    const matched = waitingRooms.find((r) => r.roomCode === code) || null;
+    setOnlineRoom(matched);
     setOnlineRoomCode(code);
+    setOnlineRoomError(null);
     setCurrentScreen('GAME');
     setCopiedInvite(false);
   };
@@ -1892,6 +1938,7 @@ export default function App() {
         setOnlineRoomCode(null);
         setOnlineRoom(null);
         setOnlineHand([]);
+        setOnlineRoomError(null);
       }
       showToast('Стол удалён');
     } catch (err) {
@@ -1923,7 +1970,7 @@ export default function App() {
     }
     setRoomAction('creating');
     try {
-      const code = await createOnlineRoom(userProfile, {
+      const created = await createOnlineRoom(userProfile, {
         gameLimit: state.gameLimit,
         betAmount: state.betAmount,
         allowHighCombos: state.allowHighCombos,
@@ -1931,7 +1978,9 @@ export default function App() {
         turnTimeLimit: state.turnTimeLimit,
       });
       enterGameImmersiveMode();
-      setOnlineRoomCode(code);
+      setOnlineRoom(created.room);
+      setOnlineRoomCode(created.roomCode);
+      setOnlineRoomError(null);
       setCurrentScreen('GAME');
       setCopiedInvite(false);
       setRoomListError(null);
@@ -1983,7 +2032,9 @@ export default function App() {
     try {
       const code = await joinOnlineRoom(clean, userProfile);
       enterGameImmersiveMode();
+      setOnlineRoom(null);
       setOnlineRoomCode(code);
+      setOnlineRoomError(null);
       setCurrentScreen('GAME');
       setRoomActionError(null);
       showToast(`Подключено к столу ${code}`);
@@ -2000,15 +2051,16 @@ export default function App() {
   };
 
   const handleCopyInvite = async () => {
-    if (!onlineRoom) return;
-    const url = `${window.location.origin}/?room=${onlineRoom.roomCode}`;
+    const code = onlineRoom?.roomCode || onlineRoomCode;
+    if (!code) return;
+    const url = `${window.location.origin}/?room=${code}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 2000);
       showToast('Ссылка приглашения скопирована');
     } catch {
-      showToast(`Код стола: ${onlineRoom.roomCode}`);
+      showToast(`Код стола: ${code}`);
     }
   };
 
@@ -3285,7 +3337,45 @@ export default function App() {
                       {onlineRoom.roomCode}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 mb-5">
+                  <div className="grid grid-cols-2 gap-2 text-left bg-[#181b24]/80 border border-white/10 rounded-xl p-3 mb-3 text-xs">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Ставка
+                      </div>
+                      <div className="font-mono font-bold text-[#e5a93c]">
+                        {onlineRoom.config.betAmount.toLocaleString('en-US')}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Игра до
+                      </div>
+                      <div className="font-mono font-bold text-slate-200">
+                        {onlineRoom.config.gameLimit}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Время хода
+                      </div>
+                      <div className="font-mono font-bold text-slate-200">
+                        {onlineRoom.config.turnTimeLimit}с
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Комбинации
+                      </div>
+                      <div className="font-semibold text-slate-200 truncate">
+                        {onlineRoom.config.allCombinationsDisabled
+                          ? 'Отключены'
+                          : onlineRoom.config.allowHighCombos
+                          ? 'Все (50/100)'
+                          : 'До Терца'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 mb-4">
                     <input
                       type="text"
                       readOnly
@@ -3307,11 +3397,61 @@ export default function App() {
                     </button>
                   </div>
                 </>
-              ) : (
-                <p className="text-xs text-slate-400 mb-5 flex items-center justify-center gap-2">
-                  <span className="w-4 h-4 border-2 border-[#e91e63] border-t-transparent rounded-full animate-spin" />
-                  <span>Подключение к столу...</span>
-                </p>
+              ) : !onlineRoomError ? (
+                <div className="space-y-3 mb-5">
+                  <div className="bg-[#181b24] border border-white/10 rounded-xl px-4 py-2.5">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-0.5">
+                      Код стола
+                    </div>
+                    <div className="text-xl font-mono font-extrabold tracking-[0.25em] text-amber-400 select-all">
+                      {onlineRoomCode}
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-400 flex items-center justify-center gap-2">
+                    <span className="w-4 h-4 border-2 border-[#e91e63] border-t-transparent rounded-full animate-spin" />
+                    <span>Подключение к столу...</span>
+                  </p>
+                </div>
+              ) : null}
+
+              {onlineRoomError && (
+                <div
+                  role="alert"
+                  className="mb-4 text-left bg-rose-950/60 border border-rose-400/30 rounded-xl p-3 space-y-2.5 text-xs text-rose-100"
+                >
+                  <div className="font-semibold text-rose-200">
+                    Ошибка синхронизации стола ({onlineRoomCode})
+                  </div>
+                  <p className="leading-relaxed select-text break-words">{onlineRoomError}</p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(onlineRoomError)
+                          .then(() => {
+                            setCopiedRoomError(true);
+                            setTimeout(() => setCopiedRoomError(false), 2000);
+                          })
+                          .catch(() => undefined);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/30 text-[11px] font-semibold text-rose-100 cursor-pointer"
+                    >
+                      {copiedRoomError ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedRoomError ? 'Скопировано' : 'Копировать'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnlineRoomError(null);
+                        setOnlineRoomRetryNonce((n) => n + 1);
+                      }}
+                      className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-white cursor-pointer"
+                    >
+                      Повторить
+                    </button>
+                  </div>
+                </div>
               )}
 
               <button

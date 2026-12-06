@@ -275,16 +275,12 @@ service cloud.firestore {
       allow get: if isSignedIn() && isVerified() && isValidRoomCode(roomId)
         && (
           resource == null
-          || existing().status == 'waiting'
-          || existing().hostUid == request.auth.uid
-          || existing().guestUid == request.auth.uid
-        );
-      allow list: if isSignedIn() && isVerified()
-        && (
-          resource.data.status == 'waiting'
+          || resource.data.status == 'waiting'
           || resource.data.hostUid == request.auth.uid
           || resource.data.guestUid == request.auth.uid
         );
+      allow list: if isSignedIn() && isVerified()
+        && resource.data.status == 'waiting';
       allow create: if isSignedIn() && isVerified() && isValidRoomCode(roomId)
         && isValidGameRoom(incoming())
         && incoming().roomCode == roomId

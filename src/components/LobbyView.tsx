@@ -206,27 +206,44 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             {waitingRooms.length === 0 ? (
               <div className="bg-[#1a1d27] border border-white/10 rounded-xl p-5 text-center space-y-3">
                 <Users size={28} className="mx-auto text-slate-500" />
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  {canPlayOnline
-                    ? 'Открытых столов пока нет. Создайте стол и отправьте другу код. Оба игрока должны быть зарегистрированы.'
-                    : 'Войдите через Google и завершите регистрацию профиля, чтобы создавать столы и присоединяться к друзьям.'}
-                </p>
-                {!canPlayOnline ? (
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
-                  >
-                    Войти в аккаунт
-                  </button>
+                {roomsError ? (
+                  <>
+                    <p className="text-xs font-semibold text-rose-300 leading-relaxed select-text">
+                      {roomsError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onRetryRooms}
+                      className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                    >
+                      Повторить загрузку
+                    </button>
+                  </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setMobileTab('create')}
-                    className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
-                  >
-                    Создать стол
-                  </button>
+                  <>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {canPlayOnline
+                        ? 'Открытых столов пока нет. Создайте стол и отправьте другу код. Оба игрока должны быть зарегистрированы.'
+                        : 'Войдите через Google и завершите регистрацию профиля, чтобы создавать столы и присоединяться к друзьям.'}
+                    </p>
+                    {!canPlayOnline ? (
+                      <button
+                        type="button"
+                        onClick={onOpenAuth}
+                        className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                      >
+                        Войти в аккаунт
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setMobileTab('create')}
+                        className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                      >
+                        Создать стол
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             ) : (
@@ -320,24 +337,44 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               {waitingRooms.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-16 px-6 text-center">
-                    <div className="max-w-sm mx-auto space-y-3">
+                    <div className="max-w-md mx-auto space-y-3">
                       <Users size={34} className="mx-auto text-slate-600" />
-                      <div className="text-sm font-semibold text-slate-200">
-                        Открытых столов пока нет
-                      </div>
-                      <p className="text-xs text-slate-400 leading-relaxed">
-                        {canPlayOnline
-                          ? 'Создайте стол справа и отправьте другу код. Присоединиться смогут только зарегистрированные игроки.'
-                          : 'Войдите через Google и завершите регистрацию профиля, чтобы создать стол или подключиться к другу.'}
-                      </p>
-                      {!canPlayOnline && (
-                        <button
-                          type="button"
-                          onClick={onOpenAuth}
-                          className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
-                        >
-                          Войти / Регистрация
-                        </button>
+                      {roomsError ? (
+                        <>
+                          <div className="text-sm font-semibold text-rose-300">
+                            Не удалось загрузить открытые столы
+                          </div>
+                          <p className="text-xs text-rose-200/90 leading-relaxed select-text">
+                            {roomsError}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={onRetryRooms}
+                            className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                          >
+                            Повторить загрузку
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-sm font-semibold text-slate-200">
+                            Открытых столов пока нет
+                          </div>
+                          <p className="text-xs text-slate-400 leading-relaxed">
+                            {canPlayOnline
+                              ? 'Создайте стол справа и отправьте другу код. Присоединиться смогут только зарегистрированные игроки.'
+                              : 'Войдите через Google и завершите регистрацию профиля, чтобы создать стол или подключиться к другу.'}
+                          </p>
+                          {!canPlayOnline && (
+                            <button
+                              type="button"
+                              onClick={onOpenAuth}
+                              className="btn-vivaro px-5 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                            >
+                              Войти / Регистрация
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </td>

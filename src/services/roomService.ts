@@ -25,6 +25,7 @@ import {
   buildInitialOnlineRoomPayload,
   deriveShortIdFromUid,
   generateRoomCode,
+  getTimestampMillis,
   isValidOnlineRoomShape,
   isWaitingRoomActive,
   sanitizeCard,
@@ -117,10 +118,15 @@ const requireAuthenticatedUser = async (actionLabel: string) => {
   return currentUser;
 };
 
+export interface CreateRoomResult {
+  roomCode: string;
+  room: OnlineRoomDoc;
+}
+
 export const createOnlineRoom = async (
   host: UserProfile,
   options: CreateRoomOptions
-): Promise<string> => {
+): Promise<CreateRoomResult> => {
   const currentUser = await requireAuthenticatedUser('создать стол');
   const activeUid = currentUser.uid;
   const roomCode = generateRoomCode();
@@ -215,7 +221,15 @@ export const createOnlineRoom = async (
 
   try {
     await setDoc(ref, docData);
-    return roomCode;
+    const nowMs = Date.now();
+    return {
+      roomCode,
+      room: {
+        ...docData,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      },
+    };
   } catch (error) {
     const errObj =
       typeof error === 'object' && error !== null
@@ -454,9 +468,14 @@ export const touchWaitingRoomHeartbeat = async (
   }
 };
 
+export interface RoomSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
 export const subscribeOnlineRoom = (
   roomCode: string,
-  onData: (room: OnlineRoomDoc | null) => void,
+  onData: (room: OnlineRoomDoc | null, meta?: RoomSnapshotMeta) => void,
   onError?: (error: unknown) => void
 ): Unsubscribe => {
   const path = `rooms/${roomCode}`;
@@ -464,14 +483,28 @@ export const subscribeOnlineRoom = (
   return onSnapshot(
     ref,
     (snap) => {
+      const meta: RoomSnapshotMeta = {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      };
       if (!snap.exists()) {
-        onData(null);
+        onData(null, meta);
         return;
       }
       const data = snap.data();
-      onData(isValidOnlineRoomShape(data) ? data : null);
+      if (!isValidOnlineRoomShape(data)) {
+        console.error('[subscribeOnlineRoom] invalid room document shape:', path, data);
+        if (onError) {
+          onError(new RoomActionError('Некорректный формат данных стола в Firestore.'));
+          return;
+        }
+        onData(null, meta);
+        return;
+      }
+      onData(data, meta);
     },
     (error) => {
+      console.error('[subscribeOnlineRoom] onSnapshot error:', path, error);
       if (onError) {
         onError(error);
         return;
@@ -498,13 +531,14 @@ export const subscribeWaitingOnlineRooms = (
         .map((d) => d.data())
         .filter(isValidOnlineRoomShape);
       list.sort((a, b) => {
-        const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
-        const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+        const ta = getTimestampMillis(a.createdAt) ?? Date.now();
+        const tb = getTimestampMillis(b.createdAt) ?? Date.now();
         return tb - ta;
       });
       onData(list);
     },
     (error) => {
+      console.error('[subscribeWaitingOnlineRooms] onSnapshot error:', error);
       if (onError) {
         onError(error);
         return;
