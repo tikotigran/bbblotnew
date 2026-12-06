@@ -210,6 +210,9 @@ const mergeUniqueCombos = (...lists: Combination[][]): Combination[] => {
   return merged;
 };
 
+const tagCombosOwner = (combos: Combination[], ownerUid: string): Combination[] =>
+  ownerUid ? combos.map((c) => ({ ...c, ownerUid })) : combos;
+
 const formatComboBadges = (combos: Combination[], hasBlot: boolean): string | null => {
   const parts: string[] = [];
   const terzes = combos.filter((c) => c.type === 'Terz');
@@ -370,6 +373,8 @@ export default function App() {
   const extraDrawRoomRef = useRef<string | null>(null);
   const lastSeenOppComboSigRef = useRef<string>('');
   const lastSeenOppBlotSigRef = useRef<string>('');
+  const oppRevealTimerRef = useRef<number | null>(null);
+  const playerRevealTimerRef = useRef<number | null>(null);
   const [dealStalled, setDealStalled] = useState(false);
   const showToastsRef = useRef(settings.showToasts);
 
@@ -884,42 +889,76 @@ export default function App() {
       : onlineRoom?.hostShortId || '0000000'
     : '3520297';
 
-  // Reveal opponent's shown combinations & Blot in online mode
-  useEffect(() => {
-    if (!isOnline || !onlineRoom || currentScreen !== 'GAME') {
-      lastSeenOppComboSigRef.current = '';
-      lastSeenOppBlotSigRef.current = '';
-      return;
-    }
+  const myOwnerUid = isOnline ? (firebaseUser?.uid ?? '') : 'local-player';
+  const oppOwnerUid = isOnline
+    ? myRole === 'host'
+      ? onlineRoom?.guestUid ?? ''
+      : onlineRoom?.hostUid ?? ''
+    : 'local-ai';
 
-    const roundPrefix = `${onlineRoom.roomCode}-${onlineRoom.round.roundNumber}`;
-    const declaredSig =
-      activeState.declaredCombos.ai.length > 0
-        ? `${roundPrefix}|${activeState.declaredCombos.ai
-            .map((c) => `${c.type}:${(c.cardIds ?? []).join(',')}`)
-            .join(';')}`
-        : '';
-
-    if (declaredSig && declaredSig !== lastSeenOppComboSigRef.current) {
-      lastSeenOppComboSigRef.current = declaredSig;
-      const badge = formatComboBadges(activeState.declaredCombos.ai, false);
-      if (badge) {
-        showToast(`${opponentLabel} показал: ${badge}`);
-      }
-      setShowingCombos((prev) => ({ ...prev, ai: true }));
-      const timer = window.setTimeout(() => {
-        setShowingCombos((prev) => ({ ...prev, ai: false }));
-      }, 3200);
-      return () => window.clearTimeout(timer);
-    }
-    if (!declaredSig) {
-      lastSeenOppComboSigRef.current = '';
-    }
+  const oppDeclaredSig = useMemo(() => {
+    if (!isOnline || !onlineRoom || currentScreen !== 'GAME') return '';
+    const owned = activeState.declaredCombos.ai.filter(
+      (c) =>
+        (!c.ownerUid || c.ownerUid === oppOwnerUid) &&
+        (!myOwnerUid || c.ownerUid !== myOwnerUid)
+    );
+    if (owned.length === 0) return '';
+    return `${onlineRoom.roomCode}-${onlineRoom.round.roundNumber}|${owned
+      .map((c) => `${c.type}:${(c.cardIds ?? []).join(',')}`)
+      .join(';')}`;
   }, [
     isOnline,
     onlineRoom,
     currentScreen,
     activeState.declaredCombos.ai,
+    oppOwnerUid,
+    myOwnerUid,
+  ]);
+
+  // Reveal opponent's shown combinations & Blot in online mode strictly in opponent zone
+  useEffect(() => {
+    if (!isOnline || !onlineRoom || currentScreen !== 'GAME') {
+      lastSeenOppComboSigRef.current = '';
+      lastSeenOppBlotSigRef.current = '';
+      if (oppRevealTimerRef.current) {
+        window.clearTimeout(oppRevealTimerRef.current);
+        oppRevealTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (oppDeclaredSig && oppDeclaredSig !== lastSeenOppComboSigRef.current) {
+      lastSeenOppComboSigRef.current = oppDeclaredSig;
+      const ownedOppCombos = activeState.declaredCombos.ai.filter(
+        (c) =>
+          (!c.ownerUid || c.ownerUid === oppOwnerUid) &&
+          (!myOwnerUid || c.ownerUid !== myOwnerUid)
+      );
+      const badge = formatComboBadges(ownedOppCombos, false);
+      if (badge) {
+        showToast(`${opponentLabel} показал: ${badge}`);
+      }
+      setShowingCombos((prev) => ({ ...prev, ai: true }));
+      if (oppRevealTimerRef.current) {
+        window.clearTimeout(oppRevealTimerRef.current);
+      }
+      oppRevealTimerRef.current = window.setTimeout(() => {
+        setShowingCombos((prev) => ({ ...prev, ai: false }));
+        oppRevealTimerRef.current = null;
+      }, 3600);
+    } else if (!oppDeclaredSig) {
+      lastSeenOppComboSigRef.current = '';
+      setShowingCombos((prev) => (prev.ai ? { ...prev, ai: false } : prev));
+    }
+  }, [
+    isOnline,
+    onlineRoom,
+    currentScreen,
+    oppDeclaredSig,
+    activeState.declaredCombos.ai,
+    oppOwnerUid,
+    myOwnerUid,
     opponentLabel,
     showToast,
   ]);
@@ -1014,6 +1053,16 @@ export default function App() {
       setIsComboMenuOpen(false);
       setConflictType(null);
       setShowingCombos({ player: false, ai: false });
+      if (playerRevealTimerRef.current) {
+        window.clearTimeout(playerRevealTimerRef.current);
+        playerRevealTimerRef.current = null;
+      }
+      if (oppRevealTimerRef.current) {
+        window.clearTimeout(oppRevealTimerRef.current);
+        oppRevealTimerRef.current = null;
+      }
+      lastSeenOppComboSigRef.current = '';
+      lastSeenOppBlotSigRef.current = '';
 
       if (!override && isOnline && onlineRoom) {
         if (myRole === 'host') {
@@ -1456,7 +1505,7 @@ export default function App() {
     [activeState.phase, activeState.turn, activeState.offeredCard, handleTakeTrump]
   );
 
-  // Combo Announcement
+  // Combo Announcement (Step 1: "Сказать" on 1st trick only — never lays cards on table)
   const handleAnnounceType = useCallback(
     (type: Combination['type']) => {
       if (
@@ -1471,9 +1520,9 @@ export default function App() {
       const playerCombosOfType = activeState.combos.player.filter((c) => c.type === type);
       if (playerCombosOfType.length === 0) return;
 
-      const nextPlayerCombos = mergeUniqueCombos(
-        activeState.announcedCombos.player,
-        playerCombosOfType
+      const nextPlayerCombos = tagCombosOwner(
+        mergeUniqueCombos(activeState.announcedCombos.player, playerCombosOfType),
+        myOwnerUid
       );
       const playerTypeStrongest = getStrongestCombo(playerCombosOfType);
       const aiStrongest = getStrongestCombo(activeState.announcedCombos.ai);
@@ -1483,16 +1532,14 @@ export default function App() {
         return;
       }
 
-      const isPlayerFirstTurn = activeState.dealer === 'ai';
-
       if (isOnline && onlineRoom) {
         void onlineAnnounceCombo(onlineRoom, myRole, nextPlayerCombos)
           .then((ok) => {
             if (ok) {
               const label = formatComboBadges(nextPlayerCombos, false) || translateCombo(type);
-              showToast(`Объявлено: ${label}`);
+              showToast(`Сказано: ${label}`);
             } else {
-              showToast('Комбинацию можно объявить только до первого хода');
+              showToast('Сказать комбинацию можно только на первом круге до первого хода');
             }
           })
           .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось объявить комбинацию.')));
@@ -1503,15 +1550,8 @@ export default function App() {
       const hasConflict = Boolean(
         aiStrongest && playerTypeStrongest && aiStrongest.type === playerTypeStrongest.type
       );
-      const playerBeatsAi = Boolean(
-        aiStrongest &&
-          playerTypeStrongest &&
-          compareCombinations(
-            playerTypeStrongest,
-            aiStrongest,
-            activeState.trump,
-            isPlayerFirstTurn
-          ) > 0
+      const higherTierBeatsAi = Boolean(
+        aiStrongest && COMBO_HIERARCHY[type] > COMBO_HIERARCHY[aiStrongest.type]
       );
 
       setState((prev) => ({
@@ -1519,7 +1559,7 @@ export default function App() {
         announcedCombos: {
           ...prev.announcedCombos,
           player: nextPlayerCombos,
-          ai: playerBeatsAi ? [] : prev.announcedCombos.ai,
+          ai: higherTierBeatsAi ? [] : prev.announcedCombos.ai,
         },
         hasConfirmedGrowth: {
           ...prev.hasConfirmedGrowth,
@@ -1533,11 +1573,11 @@ export default function App() {
         showToast(`Спорный рост: ${translateCombo(type)}`);
       } else {
         const label = formatComboBadges(nextPlayerCombos, false) || translateCombo(type);
-        showToast(`Объявлено: ${label}`);
+        showToast(`Сказано: ${label}`);
       }
       setIsComboMenuOpen(false);
     },
-    [activeState, isOnline, onlineRoom, myRole, showToast]
+    [activeState, isOnline, onlineRoom, myRole, myOwnerUid, showToast]
   );
 
   const handleSelectGrowth = (rank: Rank) => {
@@ -1553,9 +1593,9 @@ export default function App() {
 
     const cmp = compareCombinations(pCombo, aCombo, state.trump, state.dealer === 'ai');
     if (cmp > 0) {
-      const pAll = mergeUniqueCombos(
-        state.announcedCombos.player,
-        state.combos.player
+      const pAll = tagCombosOwner(
+        mergeUniqueCombos(state.announcedCombos.player, state.combos.player),
+        'local-player'
       );
       setState((prev) => ({
         ...prev,
@@ -1566,7 +1606,7 @@ export default function App() {
     } else {
       setState((prev) => ({
         ...prev,
-        announcedCombos: { player: [], ai: state.combos.ai },
+        announcedCombos: { player: [], ai: tagCombosOwner(state.combos.ai, 'local-ai') },
         hasConfirmedGrowth: { player: true, ai: true },
       }));
       showToast(`${translateCombo(conflictType)} AI старше`);
@@ -1574,11 +1614,13 @@ export default function App() {
     setConflictType(null);
   };
 
+  // Combo Show (Step 2: "ПОКАЗАТЬ" opens strictly on 2nd trick/circle for previously announced combos)
   const handleShowCombos = useCallback(() => {
     if (
       activeState.phase !== 'PLAYING' ||
       activeState.turn !== 'player' ||
-      activeState.playedCards.length > 1 ||
+      activeState.playedCards.length !== 1 ||
+      activeState.announcedCombos.player.length === 0 ||
       activeState.hasShownCombos.player ||
       !activeState.canShow.player ||
       activeState.allCombinationsDisabled
@@ -1586,11 +1628,7 @@ export default function App() {
       return;
     }
 
-    const pCombos = mergeUniqueCombos(
-      activeState.announcedCombos.player,
-      activeState.combos.player
-    );
-    if (pCombos.length === 0) return;
+    const pCombos = tagCombosOwner(activeState.announcedCombos.player, myOwnerUid);
 
     if (isOnline && onlineRoom) {
       void onlineShowCombos(onlineRoom, myRole, pCombos)
@@ -1600,16 +1638,20 @@ export default function App() {
             return;
           }
           if (!res.shown) {
-            showToast('Сейчас нельзя показать комбинацию');
+            showToast('Показать комбинацию можно со второго круга после объявления');
             return;
           }
           playChimeSound(true);
           const badge = formatComboBadges(pCombos, false) || 'Комбинация';
           showToast(`Показано: ${badge} (+${res.totalPoints} очк.)`);
           setShowingCombos((prev) => ({ ...prev, player: true }));
-          window.setTimeout(() => {
+          if (playerRevealTimerRef.current) {
+            window.clearTimeout(playerRevealTimerRef.current);
+          }
+          playerRevealTimerRef.current = window.setTimeout(() => {
             setShowingCombos((prev) => ({ ...prev, player: false }));
-          }, 3000);
+            playerRevealTimerRef.current = null;
+          }, 3600);
         })
         .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось показать комбинацию.')));
       return;
@@ -1641,12 +1683,13 @@ export default function App() {
     playChimeSound(true);
 
     setShowingCombos((prev) => ({ ...prev, player: true }));
-    setState((prev) => ({ ...prev, isShowingCombo: true }));
-
-    setTimeout(() => {
+    if (playerRevealTimerRef.current) {
+      window.clearTimeout(playerRevealTimerRef.current);
+    }
+    playerRevealTimerRef.current = window.setTimeout(() => {
       setShowingCombos((prev) => ({ ...prev, player: false }));
-      setState((prev) => ({ ...prev, isShowingCombo: false }));
-    }, 2200);
+      playerRevealTimerRef.current = null;
+    }, 3600);
 
     setState((prev) => ({
       ...prev,
@@ -1661,9 +1704,9 @@ export default function App() {
 
     const badge = formatComboBadges(pCombos, false) || 'Комбинация';
     showToast(`Показано: ${badge} (+${totalPoints} очк.)`);
-  }, [activeState, isOnline, onlineRoom, myRole, showToast]);
+  }, [activeState, isOnline, onlineRoom, myRole, myOwnerUid, showToast]);
 
-  // AI Combo Announcement (local match only)
+  // AI Combo Announcement (local match only, 1st trick)
   useEffect(() => {
     if (isOnline || !settings.botsEnabled) return;
     if (
@@ -1685,17 +1728,17 @@ export default function App() {
       }
 
       const hasConflict = Boolean(playerStrongest && playerStrongest.type === bestAi.type);
-      const aiBeatsPlayer = Boolean(
-        playerStrongest &&
-          compareCombinations(bestAi, playerStrongest, state.trump, state.dealer === 'player') > 0
+      const higherTierBeatsPlayer = Boolean(
+        playerStrongest && COMBO_HIERARCHY[bestAi.type] > COMBO_HIERARCHY[playerStrongest.type]
       );
+      const taggedAiCombos = tagCombosOwner(state.combos.ai, 'local-ai');
 
       setState((prev) => ({
         ...prev,
         announcedCombos: {
           ...prev.announcedCombos,
-          ai: state.combos.ai,
-          player: aiBeatsPlayer ? [] : prev.announcedCombos.player,
+          ai: taggedAiCombos,
+          player: higherTierBeatsPlayer ? [] : prev.announcedCombos.player,
         },
         hasConfirmedGrowth: { ...prev.hasConfirmedGrowth, ai: !hasConflict },
       }));
@@ -1703,8 +1746,8 @@ export default function App() {
       if (hasConflict) {
         setTimeout(() => setConflictType(bestAi.type), 500);
       } else {
-        const badge = formatComboBadges(state.combos.ai, false) || translateCombo(bestAi.type);
-        showToast(`AI объявил: ${badge}`);
+        const badge = formatComboBadges(taggedAiCombos, false) || translateCombo(bestAi.type);
+        showToast(`AI сказал: ${badge}`);
       }
     }
   }, [
@@ -1719,12 +1762,10 @@ export default function App() {
     state.announcedCombos.ai.length,
     state.announcedCombos.player,
     state.canDeclare.ai,
-    state.trump,
-    state.dealer,
     showToast,
   ]);
 
-  // AI Show Combos (local match only)
+  // AI Show Combos (local match only, 2nd trick)
   useEffect(() => {
     if (isOnline || !settings.botsEnabled) return;
     if (
@@ -1740,7 +1781,7 @@ export default function App() {
       state.canShow.ai
     ) {
       const timer = setTimeout(() => {
-        const aiCombos = state.announcedCombos.ai;
+        const aiCombos = tagCombosOwner(state.announcedCombos.ai, 'local-ai');
         const playerCombos = mergeUniqueCombos(state.declaredCombos.player, state.announcedCombos.player);
         const aiStrongest = getStrongestCombo(aiCombos);
         const playerStrongest = getStrongestCombo(playerCombos);
@@ -1764,22 +1805,24 @@ export default function App() {
         const prevPlayerDeclaredPoints = state.declaredCombos.player.reduce((sum, c) => sum + c.points, 0);
         const badge = formatComboBadges(aiCombos, false) || translateCombo(aiStrongest!.type);
         setShowingCombos((prev) => ({ ...prev, ai: true }));
-        setState((prev) => ({ ...prev, isShowingCombo: true }));
+        if (oppRevealTimerRef.current) {
+          window.clearTimeout(oppRevealTimerRef.current);
+        }
+        oppRevealTimerRef.current = window.setTimeout(() => {
+          setShowingCombos((prev) => ({ ...prev, ai: false }));
+          oppRevealTimerRef.current = null;
+        }, 3600);
         showToast(`AI показал: ${badge} (+${totalAiPoints})`);
 
-        setTimeout(() => {
-          setShowingCombos((prev) => ({ ...prev, ai: false }));
-          setState((prev) => ({
-            ...prev,
-            isShowingCombo: false,
-            announcedCombos: { ai: aiCombos, player: [] },
-            declaredCombos: { ai: aiCombos, player: [] },
-            hasShownCombos: { ...prev.hasShownCombos, ai: true },
-            canShow: { ...prev.canShow, ai: false },
-            aiRoundScore: prev.aiRoundScore + totalAiPoints,
-            playerRoundScore: Math.max(0, prev.playerRoundScore - prevPlayerDeclaredPoints),
-          }));
-        }, 2200);
+        setState((prev) => ({
+          ...prev,
+          announcedCombos: { ai: aiCombos, player: [] },
+          declaredCombos: { ai: aiCombos, player: [] },
+          hasShownCombos: { ...prev.hasShownCombos, ai: true },
+          canShow: { ...prev.canShow, ai: false },
+          aiRoundScore: prev.aiRoundScore + totalAiPoints,
+          playerRoundScore: Math.max(0, prev.playerRoundScore - prevPlayerDeclaredPoints),
+        }));
       }, 450);
 
       return () => clearTimeout(timer);
@@ -2109,18 +2152,17 @@ export default function App() {
     (t) => t.winner === 'player'
   ).length;
   const aiTricksWon = activeState.playedCards.filter((t) => t.winner === 'ai').length;
-  const playerShowableCombos = mergeUniqueCombos(
-    activeState.announcedCombos.player,
-    activeState.combos.player
-  );
+
+  // Step 2 ("ПОКАЗАТЬ") opens ONLY on the 2nd trick (playedCards.length === 1)
+  // and ONLY if the player already declared ("Сказал") on the 1st trick.
   const isShowButtonVisible =
     activeState.phase === 'PLAYING' &&
     !activeState.allCombinationsDisabled &&
-    activeState.playedCards.length <= 1 &&
+    activeState.playedCards.length === 1 &&
+    activeState.announcedCombos.player.length > 0 &&
     !activeState.hasShownCombos.player &&
     activeState.turn === 'player' &&
-    activeState.canShow.player &&
-    playerShowableCombos.length > 0;
+    activeState.canShow.player;
 
   const playerComboBadge = formatComboBadges(
     activeState.declaredCombos.player.length > 0
@@ -2135,41 +2177,47 @@ export default function App() {
     activeState.blotDeclared.ai
   );
 
-  const revealedComboBanner = useMemo(() => {
-    if (showingCombos.ai) {
-      const combos =
-        activeState.declaredCombos.ai.length > 0
-          ? activeState.declaredCombos.ai
-          : activeState.announcedCombos.ai;
-      const cards = parseComboCards(combos);
-      const label = formatComboBadges(combos, false);
-      if (cards.length > 0 && label) {
-        return { ownerLabel: opponentLabel, label, cards, isMine: false };
-      }
-    }
-    if (showingCombos.player) {
-      const combos =
-        activeState.declaredCombos.player.length > 0
-          ? activeState.declaredCombos.player
-          : activeState.announcedCombos.player;
-      const cards = parseComboCards(combos);
-      const label = formatComboBadges(combos, false);
-      if (cards.length > 0 && label) {
-        return { ownerLabel: 'Вы', label, cards, isMine: true };
-      }
-    }
-    return null;
-  }, [
-    showingCombos.ai,
-    showingCombos.player,
-    activeState.declaredCombos.ai,
-    activeState.announcedCombos.ai,
-    activeState.declaredCombos.player,
-    activeState.announcedCombos.player,
-    opponentLabel,
-  ]);
+  // Strictly owner-bound shown combination banners:
+  // bottom player's combo renders ONLY in bottom zone (ownerUid === myOwnerUid);
+  // top opponent's combo renders ONLY in top zone (ownerUid === oppOwnerUid).
+  const playerShownBanner = useMemo(() => {
+    if (!showingCombos.player) return null;
+    const owned = activeState.declaredCombos.player.filter(
+      (c) =>
+        (!c.ownerUid || c.ownerUid === myOwnerUid) &&
+        (!oppOwnerUid || c.ownerUid !== oppOwnerUid)
+    );
+    const cards = parseComboCards(owned);
+    const label = formatComboBadges(owned, false);
+    if (cards.length === 0 || !label) return null;
+    return { ownerUid: myOwnerUid, ownerLabel: 'Вы', label, cards };
+  }, [showingCombos.player, activeState.declaredCombos.player, myOwnerUid, oppOwnerUid]);
+
+  const opponentShownBanner = useMemo(() => {
+    if (!showingCombos.ai) return null;
+    const owned = activeState.declaredCombos.ai.filter(
+      (c) =>
+        (!c.ownerUid || c.ownerUid === oppOwnerUid) &&
+        (!myOwnerUid || c.ownerUid !== myOwnerUid)
+    );
+    const cards = parseComboCards(owned);
+    const label = formatComboBadges(owned, false);
+    if (cards.length === 0 || !label) return null;
+    return { ownerUid: oppOwnerUid, ownerLabel: opponentLabel, label, cards };
+  }, [showingCombos.ai, activeState.declaredCombos.ai, oppOwnerUid, myOwnerUid, opponentLabel]);
 
   const handleGoLobby = useCallback(() => {
+    if (playerRevealTimerRef.current) {
+      window.clearTimeout(playerRevealTimerRef.current);
+      playerRevealTimerRef.current = null;
+    }
+    if (oppRevealTimerRef.current) {
+      window.clearTimeout(oppRevealTimerRef.current);
+      oppRevealTimerRef.current = null;
+    }
+    lastSeenOppComboSigRef.current = '';
+    lastSeenOppBlotSigRef.current = '';
+    setShowingCombos({ player: false, ai: false });
     exitGameImmersiveMode();
     if (isOnline && onlineRoom) {
       if (onlineRoom.status === 'waiting' && myRole === 'host') {
@@ -2502,9 +2550,7 @@ export default function App() {
                   const xOffset = dist * aiSpread;
                   const baseY = -22 + Math.round((settings.aiHandOffsetY + 16) * 0.5);
                   const yOffset = -Math.pow(Math.abs(dist), 1.3) * 1.1 + baseY;
-                  const isShowing =
-                    showingCombos.ai &&
-                    activeState.announcedCombos.ai.some((c) => c.cardIds?.includes(card.id));
+                  const isShowing = false;
 
                   return (
                     <div
@@ -2513,7 +2559,7 @@ export default function App() {
                       style={{
                         transform: `translateX(${xOffset}px) translateY(${yOffset}px) rotate(${angle}deg) scale(${settings.cardScale})`,
                         transformOrigin: 'top center',
-                        zIndex: isShowing ? 100 : index,
+                        zIndex: index,
                       }}
                     >
                       <Card
@@ -2529,6 +2575,37 @@ export default function App() {
                 })}
               </div>
             </div>
+
+            {/* Opponent Shown Combo Cards: strictly in Top Opponent Zone (Mobile) */}
+            <AnimatePresence>
+              {opponentShownBanner && (
+                <motion.div
+                  key={`opp-combo-${opponentShownBanner.ownerUid}`}
+                  initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                  transition={{ duration: 0.18 }}
+                  data-owner-uid={opponentShownBanner.ownerUid}
+                  className="pointer-events-none absolute top-[74px] left-1/2 -translate-x-1/2 z-40 bg-[#1b1f2a]/95 border border-slate-200/35 rounded-xl px-3 py-1.5 shadow-xl flex flex-col items-center gap-1 max-w-[90%]"
+                >
+                  <div className="text-[10px] font-bold text-slate-200 whitespace-nowrap">
+                    {opponentShownBanner.ownerLabel}: {opponentShownBanner.label}
+                  </div>
+                  <div className="flex items-center justify-center gap-1 flex-wrap">
+                    {opponentShownBanner.cards.map((c) => (
+                      <div key={c.id} className="scale-[0.72] -mx-2 -my-2.5">
+                        <Card
+                          card={c}
+                          compact
+                          isShowingCombo
+                          showBottomIndex={settings.showBottomIndex}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Right-Edge Docked Deck & Offered Card */}
             <div
@@ -2792,35 +2869,6 @@ export default function App() {
                   );
                 })()}
               </div>
-
-              {/* Revealed Combination Cards Overlay (Mobile) */}
-              <AnimatePresence>
-                {revealedComboBanner && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.96 }}
-                    transition={{ duration: 0.18 }}
-                    className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-[#1b1f2a]/95 border border-amber-400/50 rounded-2xl px-3.5 py-2 shadow-2xl flex flex-col items-center gap-1.5 max-w-[92vw]"
-                  >
-                    <div className="text-[11px] font-bold text-amber-300 whitespace-nowrap">
-                      {revealedComboBanner.ownerLabel}: {revealedComboBanner.label}
-                    </div>
-                    <div className="flex items-center justify-center gap-1 flex-wrap">
-                      {revealedComboBanner.cards.map((c) => (
-                        <div key={c.id} className="scale-[0.78] -mx-1.5 -my-2">
-                          <Card
-                            card={c}
-                            compact
-                            isShowingCombo
-                            showBottomIndex={settings.showBottomIndex}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
             </div>
 
             {/* Conflict Growth Selection */}
@@ -2869,6 +2917,37 @@ export default function App() {
               )}
             </AnimatePresence>
 
+            {/* Bottom Player's Shown Combo Cards: strictly just above player's fanned hand (Mobile) */}
+            <AnimatePresence>
+              {playerShownBanner && (
+                <motion.div
+                  key={`player-combo-${playerShownBanner.ownerUid}`}
+                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                  transition={{ duration: 0.18 }}
+                  data-owner-uid={playerShownBanner.ownerUid}
+                  className="pointer-events-none absolute bottom-[120px] left-1/2 -translate-x-1/2 z-40 bg-[#1b1f2a]/95 border border-amber-400/55 rounded-xl px-3 py-1.5 shadow-xl flex flex-col items-center gap-1 max-w-[90%]"
+                >
+                  <div className="text-[10px] font-bold text-amber-300 whitespace-nowrap">
+                    {playerShownBanner.ownerLabel}: {playerShownBanner.label}
+                  </div>
+                  <div className="flex items-center justify-center gap-1 flex-wrap">
+                    {playerShownBanner.cards.map((c) => (
+                      <div key={c.id} className="scale-[0.72] -mx-2 -my-2.5">
+                        <Card
+                          card={c}
+                          compact
+                          isShowingCombo
+                          showBottomIndex={settings.showBottomIndex}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Bottom Center: Mobile Player Hand & Combo Controls */}
             <div
               className="absolute bottom-0 left-1/2 -translate-x-1/2 w-full h-36 flex flex-col items-center justify-end z-40 pointer-events-none"
@@ -2886,7 +2965,7 @@ export default function App() {
                       onClick={() => setIsComboMenuOpen((v) => !v)}
                       className="px-3.5 py-1 rounded-full bg-[#222632] hover:bg-[#2d3344] border border-white/15 text-[11px] font-bold text-slate-100 shadow-lg cursor-pointer"
                     >
-                      {isComboMenuOpen ? 'Закрыть' : 'Комбинация'}
+                      {isComboMenuOpen ? 'Закрыть' : 'Сказать комбинацию'}
                     </button>
                   )}
 
@@ -2896,7 +2975,7 @@ export default function App() {
                     onClick={handleShowCombos}
                     className="px-4 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold uppercase tracking-wider shadow-lg cursor-pointer"
                   >
-                    Показать {formatComboBadges(playerShowableCombos, false) || 'комбинацию'}
+                    Показать {formatComboBadges(activeState.announcedCombos.player, false) || 'комбинацию'}
                   </button>
                 )}
 
@@ -2971,11 +3050,8 @@ export default function App() {
                     ).valid;
 
                   const isShowing =
-                    showingCombos.player &&
-                    mergeUniqueCombos(
-                      activeState.declaredCombos.player,
-                      activeState.announcedCombos.player
-                    ).some((c) => c.cardIds?.includes(card.id));
+                    Boolean(playerShownBanner) &&
+                    playerShownBanner!.cards.some((c) => c.id === card.id);
 
                   const isDimmed =
                     (activeState.isShowingCombo && !isShowing) ||
@@ -3076,9 +3152,7 @@ export default function App() {
                   ? Math.round(settings.aiHandOffsetY * 0.65)
                   : settings.aiHandOffsetY;
                 const yOffset = -Math.pow(Math.abs(dist), 1.4) * 1.4 + aiBaseY;
-                const isShowing =
-                  showingCombos.ai &&
-                  activeState.announcedCombos.ai.some((c) => c.cardIds?.includes(card.id));
+                const isShowing = false;
 
                 return (
                   <div
@@ -3087,7 +3161,7 @@ export default function App() {
                     style={{
                       transform: `translateX(${xOffset}px) translateY(${yOffset}px) rotate(${angle}deg) scale(${settings.cardScale})`,
                       transformOrigin: 'top center',
-                      zIndex: isShowing ? 100 : index,
+                      zIndex: index,
                     }}
                   >
                     <Card
@@ -3102,6 +3176,37 @@ export default function App() {
               })}
             </div>
           </div>
+
+          {/* Opponent Shown Combo Cards: strictly in Top Opponent Zone (Desktop) */}
+          <AnimatePresence>
+            {opponentShownBanner && (
+              <motion.div
+                key={`opp-combo-desktop-${opponentShownBanner.ownerUid}`}
+                initial={{ opacity: 0, y: -8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.96 }}
+                transition={{ duration: 0.18 }}
+                data-owner-uid={opponentShownBanner.ownerUid}
+                className="pointer-events-none absolute top-[112px] sm:top-[128px] left-1/2 -translate-x-1/2 z-40 bg-[#1b1f2a]/95 border border-slate-200/35 rounded-2xl px-3.5 py-2 shadow-2xl flex flex-col items-center gap-1.5 max-w-[80vw]"
+              >
+                <div className="text-[11px] font-bold text-slate-200 whitespace-nowrap">
+                  {opponentShownBanner.ownerLabel}: {opponentShownBanner.label}
+                </div>
+                <div className="flex items-center justify-center gap-1 flex-wrap">
+                  {opponentShownBanner.cards.map((c) => (
+                    <div key={c.id} className="scale-[0.82] -mx-1 -my-1.5">
+                      <Card
+                        card={c}
+                        compact
+                        isShowingCombo
+                        showBottomIndex={settings.showBottomIndex}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Right Center: Offered Card + Closed Deck Stack */}
           <div
@@ -3368,35 +3473,6 @@ export default function App() {
                 );
               })()}
             </div>
-
-            {/* Revealed Combination Cards Overlay (Desktop) */}
-            <AnimatePresence>
-              {revealedComboBanner && (
-                <motion.div
-                  initial={{ opacity: 0, y: -10, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -10, scale: 0.96 }}
-                  transition={{ duration: 0.18 }}
-                  className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-[#1b1f2a]/95 border border-amber-400/50 rounded-2xl px-4 py-2.5 shadow-2xl flex flex-col items-center gap-2 max-w-[90vw]"
-                >
-                  <div className="text-xs font-bold text-amber-300 whitespace-nowrap">
-                    {revealedComboBanner.ownerLabel}: {revealedComboBanner.label}
-                  </div>
-                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                    {revealedComboBanner.cards.map((c) => (
-                      <div key={c.id} className="scale-[0.88] -mx-0.5 -my-1">
-                        <Card
-                          card={c}
-                          compact
-                          isShowingCombo
-                          showBottomIndex={settings.showBottomIndex}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
           </div>
 
           {/* Conflict Growth Selection */}
@@ -3445,6 +3521,37 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* Bottom Player's Shown Combo Cards: strictly just above player's fanned hand (Desktop) */}
+          <AnimatePresence>
+            {playerShownBanner && (
+              <motion.div
+                key={`player-combo-desktop-${playerShownBanner.ownerUid}`}
+                initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                transition={{ duration: 0.18 }}
+                data-owner-uid={playerShownBanner.ownerUid}
+                className="pointer-events-none absolute bottom-[174px] sm:bottom-[198px] left-1/2 -translate-x-1/2 z-40 bg-[#1b1f2a]/95 border border-amber-400/55 rounded-2xl px-3.5 py-2 shadow-2xl flex flex-col items-center gap-1.5 max-w-[80vw]"
+              >
+                <div className="text-[11px] font-bold text-amber-300 whitespace-nowrap">
+                  {playerShownBanner.ownerLabel}: {playerShownBanner.label}
+                </div>
+                <div className="flex items-center justify-center gap-1 flex-wrap">
+                  {playerShownBanner.cards.map((c) => (
+                    <div key={c.id} className="scale-[0.82] -mx-1 -my-1.5">
+                      <Card
+                        card={c}
+                        compact
+                        isShowingCombo
+                        showBottomIndex={settings.showBottomIndex}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Bottom Center: Player Fanned Hand & Combo Controls */}
           <div
             className="absolute bottom-2 sm:bottom-3 left-1/2 -translate-x-1/2 w-full max-w-4xl h-44 flex flex-col items-center justify-end z-40 pointer-events-none"
@@ -3463,7 +3570,7 @@ export default function App() {
                     onClick={() => setIsComboMenuOpen((v) => !v)}
                     className="px-4 py-1.5 rounded-full bg-[#222632] hover:bg-[#2d3344] border border-white/15 text-xs font-bold text-slate-100 shadow-lg cursor-pointer"
                   >
-                    {isComboMenuOpen ? 'Закрыть' : 'Комбинация'}
+                    {isComboMenuOpen ? 'Закрыть' : 'Сказать комбинацию'}
                   </button>
                 )}
 
@@ -3473,7 +3580,7 @@ export default function App() {
                   onClick={handleShowCombos}
                   className="px-5 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold uppercase tracking-wider shadow-lg cursor-pointer"
                 >
-                  Показать {formatComboBadges(playerShowableCombos, false) || 'комбинацию'}
+                  Показать {formatComboBadges(activeState.announcedCombos.player, false) || 'комбинацию'}
                 </button>
               )}
 
@@ -3554,11 +3661,8 @@ export default function App() {
                   ).valid;
 
                 const isShowing =
-                  showingCombos.player &&
-                  mergeUniqueCombos(
-                    activeState.declaredCombos.player,
-                    activeState.announcedCombos.player
-                  ).some((c) => c.cardIds?.includes(card.id));
+                  Boolean(playerShownBanner) &&
+                  playerShownBanner!.cards.some((c) => c.id === card.id);
 
                 const isDimmed =
                   (activeState.isShowingCombo && !isShowing) ||

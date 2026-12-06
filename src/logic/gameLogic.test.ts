@@ -10,6 +10,7 @@ import {
   calculateRoundScore,
 } from './gameLogic';
 import { Rank, Suit, TrumpType, Card } from '../types';
+import { sanitizeComboList } from '../utils/firestorePayloads';
 
 const card = (suit: Suit, rank: Rank): Card => ({
   id: `${suit}-${rank}`,
@@ -232,4 +233,22 @@ test('calculateRoundScore enforces 162 points, Blot +20, and Bait transfer', () 
   assert.equal(result.player.total, 0);
   // 162 (including remainder + 10 last trick) + 21 (Capot) + 20 (Blot)
   assert.equal(result.ai.total, 162 + 21 + 20);
+});
+
+test('sanitizeComboList preserves ownerUid binding and retains multi-Terz points sum', () => {
+  const combos = detectCombos(
+    [
+      card(Suit.CLUBS, Rank.NINE),
+      card(Suit.CLUBS, Rank.TEN),
+      card(Suit.CLUBS, Rank.JACK),
+      card(Suit.DIAMONDS, Rank.TEN),
+      card(Suit.DIAMONDS, Rank.JACK),
+      card(Suit.DIAMONDS, Rank.QUEEN),
+    ],
+    TrumpType.HEARTS
+  );
+  const sanitized = sanitizeComboList(combos, 'host-uid-123');
+  assert.equal(sanitized.length, 2);
+  assert.ok(sanitized.every((c) => c.ownerUid === 'host-uid-123'));
+  assert.equal(sanitized.reduce((sum, c) => sum + c.points, 0), 40);
 });

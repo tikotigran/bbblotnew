@@ -45,6 +45,7 @@ export interface Combination {
   highRank?: Rank;
   strength: number; // length * 100 + rankValue
   cardIds?: string[];
+  ownerUid?: string;
 }
 
 export interface RoundBreakdown {

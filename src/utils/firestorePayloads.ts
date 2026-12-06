@@ -194,16 +194,25 @@ export function sanitizeCard(card: Card): Card {
   };
 }
 
-export function sanitizeComboList(list: Combination[]): Combination[] {
-  return list.slice(0, 6).map((c) => ({
-    type: c.type,
-    points: c.points,
-    rankOrder: c.rankOrder,
-    ...(c.suit ? { suit: c.suit } : {}),
-    ...(c.highRank ? { highRank: c.highRank } : {}),
-    strength: c.strength,
-    ...(c.cardIds ? { cardIds: c.cardIds.slice(0, 8) } : {}),
-  }));
+export function sanitizeComboList(list: Combination[], ownerUid?: string): Combination[] {
+  return list.slice(0, 6).map((c) => {
+    const resolvedOwnerUid =
+      typeof c.ownerUid === 'string' && c.ownerUid.trim()
+        ? c.ownerUid.trim().slice(0, 128)
+        : typeof ownerUid === 'string' && ownerUid.trim()
+          ? ownerUid.trim().slice(0, 128)
+          : '';
+    return {
+      type: c.type,
+      points: c.points,
+      rankOrder: c.rankOrder,
+      ...(c.suit ? { suit: c.suit } : {}),
+      ...(c.highRank ? { highRank: c.highRank } : {}),
+      strength: c.strength,
+      ...(c.cardIds ? { cardIds: c.cardIds.slice(0, 8) } : {}),
+      ...(resolvedOwnerUid ? { ownerUid: resolvedOwnerUid } : {}),
+    };
+  });
 }
 
 const USER_KEYS = new Set([

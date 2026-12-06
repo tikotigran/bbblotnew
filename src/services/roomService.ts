@@ -986,6 +986,13 @@ export const onlinePassTrump = async (
   }
 };
 
+const COMBO_TIER: Record<Combination['type'], number> = {
+  Terz: 1,
+  Fifty: 2,
+  Hundred: 3,
+  Carre: 4,
+};
+
 export const onlineAnnounceCombo = async (
   room: OnlineRoomDoc,
   myRole: RoomRole,
@@ -994,9 +1001,6 @@ export const onlineAnnounceCombo = async (
   if (room.status !== 'playing' || chosenCombos.length === 0) return false;
   const path = `rooms/${room.roomCode}`;
   const ref = doc(db, 'rooms', room.roomCode);
-  const sanitized = sanitizeComboList(chosenCombos);
-  const myStrongest = getStrongestCombo(sanitized);
-  if (!myStrongest) return false;
 
   try {
     let didWrite = false;
@@ -1012,14 +1016,21 @@ export const onlineAnnounceCombo = async (
       ) {
         return;
       }
+
+      const ownerUid = myRole === 'host' ? live.hostUid : live.guestUid;
+      const sanitized = sanitizeComboList(chosenCombos, ownerUid);
+      const myStrongest = getStrongestCombo(sanitized);
+      if (!myStrongest) return;
+
       const oppList =
         myRole === 'host' ? live.combos.guestAnnounced : live.combos.hostAnnounced;
       const oppStrongest = getStrongestCombo(oppList);
-      const trump = (live.round.trump || null) as TrumpType | null;
-      const firstRole: RoomRole = live.round.dealerRole === 'host' ? 'guest' : 'host';
+      if (oppStrongest && COMBO_TIER[myStrongest.type] < COMBO_TIER[oppStrongest.type]) {
+        return;
+      }
+
       const clearOpp = Boolean(
-        oppStrongest &&
-          compareCombinations(myStrongest, oppStrongest, trump, myRole === firstRole) > 0
+        oppStrongest && COMBO_TIER[myStrongest.type] > COMBO_TIER[oppStrongest.type]
       );
 
       tx.update(ref, {
@@ -1061,30 +1072,36 @@ export const onlineShowCombos = async (
   }
   const path = `rooms/${room.roomCode}`;
   const ref = doc(db, 'rooms', room.roomCode);
-  const sanitized = sanitizeComboList(myCombos);
-  const myStrongest = getStrongestCombo(sanitized);
-  if (!myStrongest) {
-    return { shown: false, lostToOpponent: false, totalPoints: 0 };
-  }
-  const totalPoints = sanitized.reduce((s, c) => s + c.points, 0);
 
   try {
-    let result = { shown: false, lostToOpponent: false, totalPoints };
+    let result = { shown: false, lostToOpponent: false, totalPoints: 0 };
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) return;
       const live = snap.data() as OnlineRoomDoc;
       const alreadyShown =
         myRole === 'host' ? live.flags.hostHasShown : live.flags.guestHasShown;
+      const liveAnnounced =
+        myRole === 'host' ? live.combos.hostAnnounced : live.combos.guestAnnounced;
+
+      // Strict 2-step rule: "Сказать" happens on trick 1 (playedCards.length === 0);
+      // "ПОКАЗАТЬ" opens only on trick 2 (playedCards.length === 1) for previously announced combos.
       if (
         live.status !== 'playing' ||
         live.round.phase !== 'PLAYING' ||
-        live.board.playedCards.length > 1 ||
+        live.board.playedCards.length !== 1 ||
         live.round.turnRole !== myRole ||
-        alreadyShown
+        alreadyShown ||
+        liveAnnounced.length === 0
       ) {
         return;
       }
+
+      const ownerUid = myRole === 'host' ? live.hostUid : live.guestUid;
+      const sanitized = sanitizeComboList(liveAnnounced, ownerUid);
+      const myStrongest = getStrongestCombo(sanitized);
+      if (!myStrongest) return;
+      const totalPoints = sanitized.reduce((s, c) => s + c.points, 0);
 
       const oppDeclared =
         myRole === 'host' ? live.combos.guestDeclared : live.combos.hostDeclared;
@@ -1111,8 +1128,8 @@ export const onlineShowCombos = async (
           flags: {
             ...live.flags,
             ...(myRole === 'host'
-              ? { hostCanShow: false, hostCanDeclare: false }
-              : { guestCanShow: false, guestCanDeclare: false }),
+              ? { hostHasShown: true, hostCanShow: false, hostCanDeclare: false }
+              : { guestHasShown: true, guestCanShow: false, guestCanDeclare: false }),
           },
           updatedAt: serverTimestamp(),
         });
@@ -1180,19 +1197,6 @@ export const onlinePlayCard = async (
   newBlotDeclared: boolean
 ): Promise<void> => {
   const otherRole: RoomRole = myRole === 'host' ? 'guest' : 'host';
-  const oppHasCard =
-    myRole === 'host'
-      ? Boolean(room.board.trickGuestCard)
-      : Boolean(room.board.trickHostCard);
-  const trickIndex = room.board.playedCards.length;
-
-  const myAnnounced =
-    myRole === 'host' ? room.combos.hostAnnounced : room.combos.guestAnnounced;
-  const myHasShown =
-    myRole === 'host' ? room.flags.hostHasShown : room.flags.guestHasShown;
-
-  const clearUnshown = trickIndex === 1 && !myHasShown;
-
   const handPath = `rooms/${room.roomCode}/hands/${myUid}`;
   const roomPath = `rooms/${room.roomCode}`;
 
@@ -1214,48 +1218,68 @@ export const onlinePlayCard = async (
   }
 
   try {
-    await updateDoc(doc(db, 'rooms', room.roomCode), {
-      round: {
-        ...room.round,
-        turnRole: oppHasCard ? myRole : otherRole,
-      },
-      scores: {
-        ...room.scores,
-        ...(myRole === 'host'
-          ? { hostCardCount: remainingHand.length }
-          : { guestCardCount: remainingHand.length }),
-      },
-      board: {
-        ...room.board,
-        ...(myRole === 'host'
-          ? { trickHostCard: sanitizeCard(playedCard) }
-          : { trickGuestCard: sanitizeCard(playedCard) }),
-      },
-      combos: {
-        ...room.combos,
-        ...(myRole === 'host'
-          ? {
-              hostAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
-            }
-          : {
-              guestAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
-            }),
-      },
-      flags: {
-        ...room.flags,
-        ...(myRole === 'host'
-          ? {
-              hostBlot: newBlotDeclared,
-              ...(trickIndex === 0 ? { hostCanDeclare: false } : {}),
-              ...(clearUnshown ? { hostCanShow: false } : {}),
-            }
-          : {
-              guestBlot: newBlotDeclared,
-              ...(trickIndex === 0 ? { guestCanDeclare: false } : {}),
-              ...(clearUnshown ? { guestCanShow: false } : {}),
-            }),
-      },
-      updatedAt: serverTimestamp(),
+    const ref = doc(db, 'rooms', room.roomCode);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const live = snap.data() as OnlineRoomDoc;
+      if (live.status !== 'playing' || live.round.turnRole !== myRole) return;
+
+      const oppHasCard =
+        myRole === 'host'
+          ? Boolean(live.board.trickGuestCard)
+          : Boolean(live.board.trickHostCard);
+      const trickIndex = live.board.playedCards.length;
+      const myHasShown =
+        myRole === 'host' ? live.flags.hostHasShown : live.flags.guestHasShown;
+      const clearUnshown = trickIndex === 1 && !myHasShown;
+      const ownerUid = myRole === 'host' ? live.hostUid : live.guestUid;
+      const liveAnnounced =
+        myRole === 'host' ? live.combos.hostAnnounced : live.combos.guestAnnounced;
+
+      tx.update(ref, {
+        round: {
+          ...live.round,
+          turnRole: oppHasCard ? myRole : otherRole,
+        },
+        scores: {
+          ...live.scores,
+          ...(myRole === 'host'
+            ? { hostCardCount: remainingHand.length }
+            : { guestCardCount: remainingHand.length }),
+        },
+        board: {
+          ...live.board,
+          ...(myRole === 'host'
+            ? { trickHostCard: sanitizeCard(playedCard) }
+            : { trickGuestCard: sanitizeCard(playedCard) }),
+        },
+        combos: {
+          ...live.combos,
+          ...(myRole === 'host'
+            ? {
+                hostAnnounced: clearUnshown ? [] : sanitizeComboList(liveAnnounced, ownerUid),
+              }
+            : {
+                guestAnnounced: clearUnshown ? [] : sanitizeComboList(liveAnnounced, ownerUid),
+              }),
+        },
+        flags: {
+          ...live.flags,
+          ...(myRole === 'host'
+            ? {
+                hostBlot: newBlotDeclared,
+                ...(trickIndex === 0 ? { hostCanDeclare: false } : {}),
+                ...(clearUnshown ? { hostCanShow: false } : {}),
+              }
+            : {
+                guestBlot: newBlotDeclared,
+                ...(trickIndex === 0 ? { guestCanDeclare: false } : {}),
+                ...(clearUnshown ? { guestCanShow: false } : {}),
+              }),
+        },
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     rethrowWithRoomWriteDebug(
