@@ -607,12 +607,101 @@ export const subscribeMyOnlineHand = (
   );
 };
 
+const withTimeout = <T>(promise: Promise<T>, timeoutMessage: string, ms = 12_000): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => {
+        reject(new RoomActionError(timeoutMessage));
+      }, ms);
+    }),
+  ]);
+
+const buildRoomWriteDebug = (
+  failedStep: string,
+  targetPath: string,
+  room: OnlineRoomDoc,
+  error: unknown
+) => {
+  const internalDb = db as unknown as {
+    _databaseId?: { projectId?: string; database?: string };
+  };
+  const expectedProjectId = firebaseConfig.projectId;
+  const expectedDatabaseId = firebaseConfig.firestoreDatabaseId;
+  const projectId = db.app.options.projectId || '';
+  const databaseId = internalDb._databaseId?.database || '';
+  const errObj =
+    typeof error === 'object' && error !== null
+      ? (error as { code?: unknown; message?: unknown })
+      : null;
+
+  return {
+    failedStep,
+    targetPath,
+    expectedProjectId,
+    expectedDatabaseId,
+    projectId,
+    databaseId,
+    projectMatches: projectId === expectedProjectId,
+    databaseMatches: databaseId === expectedDatabaseId,
+    roomCode: room.roomCode,
+    authUid: auth.currentUser?.uid ?? null,
+    emailVerified: auth.currentUser?.emailVerified ?? null,
+    hostUid: room.hostUid,
+    guestUid: room.guestUid,
+    status: room.status,
+    roundNumber: room.round.roundNumber,
+    rawErrorCode: typeof errObj?.code === 'string' ? errObj.code : null,
+    rawErrorMessage:
+      typeof errObj?.message === 'string' ? errObj.message : String(error),
+  };
+};
+
+const rethrowWithRoomWriteDebug = (
+  error: unknown,
+  opType: OperationType,
+  failedStep: string,
+  targetPath: string,
+  room: OnlineRoomDoc
+): never => {
+  const debugInfo = buildRoomWriteDebug(failedStep, targetPath, room, error);
+  console.error(`[${failedStep}] failed at ${targetPath}:`, debugInfo);
+  if (error instanceof RoomActionError) {
+    (error as Error & { roomDebug?: unknown }).roomDebug = debugInfo;
+    throw error;
+  }
+  try {
+    handleFirestoreError(error, opType, targetPath);
+  } catch (wrappedErr) {
+    if (wrappedErr instanceof Error) {
+      (wrappedErr as Error & { roomDebug?: unknown }).roomDebug = debugInfo;
+    }
+    throw wrappedErr;
+  }
+};
+
 export const dealOnlineRound = async (
   room: OnlineRoomDoc,
   isNewGame: boolean
 ): Promise<void> => {
   if (!room.guestUid || room.status === 'finished') return;
-  const path = `rooms/${room.roomCode}`;
+  const roomPath = `rooms/${room.roomCode}`;
+  const handsPath = `rooms/${room.roomCode}/hands/${room.hostUid}|${room.guestUid}`;
+
+  const currentUser = await requireAuthenticatedUser('раздать карты');
+  if (currentUser.uid !== room.hostUid) {
+    const err = new RoomActionError(
+      `Раздать карты может только создатель стола (${room.hostUid}), сейчас выполнен вход как ${currentUser.uid}.`
+    );
+    (err as Error & { roomDebug?: unknown }).roomDebug = buildRoomWriteDebug(
+      'dealOnlineRound:verifyHost',
+      roomPath,
+      room,
+      err
+    );
+    throw err;
+  }
+
   const roomRef = doc(db, 'rooms', room.roomCode);
   const hostHandRef = doc(db, 'rooms', room.roomCode, 'hands', room.hostUid);
   const guestHandRef = doc(db, 'rooms', room.roomCode, 'hands', room.guestUid);
@@ -626,79 +715,95 @@ export const dealOnlineRound = async (
   const nextDealer: RoomRole = room.round.dealerRole === 'host' ? 'guest' : 'host';
   const nextTurn: RoomRole = nextDealer === 'host' ? 'guest' : 'host';
 
-  const batch = writeBatch(db);
-  batch.set(hostHandRef, {
+  // Step 1: Write both player hands without mutating rooms/{roomCode} in the same batch,
+  // avoiding any same-batch get(parent) + update(parent) conflict in Enterprise Firestore.
+  const handsBatch = writeBatch(db);
+  handsBatch.set(hostHandRef, {
     uid: room.hostUid,
     roomId: room.roomCode,
     cards: hostHand,
     updatedAt: serverTimestamp(),
   });
-  batch.set(guestHandRef, {
+  handsBatch.set(guestHandRef, {
     uid: room.guestUid,
     roomId: room.roomCode,
     cards: guestHand,
     updatedAt: serverTimestamp(),
   });
-  batch.update(roomRef, {
-    round: {
-      roundNumber: isNewGame ? 1 : room.round.roundNumber + 1,
-      dealerRole: nextDealer,
-      turnRole: nextTurn,
-      phase: 'OFFERING_TRUMP',
-      trump: '',
-      bidderRole: '',
-      lastWinnerRole: '',
-      pendingExtraDrawRole: '',
-    },
-    scores: {
-      hostScore: isNewGame ? 0 : room.scores.hostScore,
-      guestScore: isNewGame ? 0 : room.scores.guestScore,
-      hostRoundScore: 0,
-      guestRoundScore: 0,
-      hostCardCount: 5,
-      guestCardCount: 5,
-    },
-    board: {
-      offeredCard,
-      deck: remaining,
-      trickHostCard: null,
-      trickGuestCard: null,
-      playedCards: [],
-      roundBreakdown: null,
-    },
-    combos: {
-      hostAnnounced: [],
-      guestAnnounced: [],
-      hostDeclared: [],
-      guestDeclared: [],
-    },
-    flags: {
-      hostHasShown: false,
-      guestHasShown: false,
-      hostCanDeclare: true,
-      guestCanDeclare: true,
-      hostCanShow: true,
-      guestCanShow: true,
-      hostBlot: false,
-      guestBlot: false,
-    },
-    updatedAt: serverTimestamp(),
-  });
 
   try {
-    await Promise.race([
-      batch.commit(),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => {
-          reject(new RoomActionError('Превышено время ожидания раздачи карт в Firestore.'));
-        }, 12_000);
-      }),
-    ]);
+    await withTimeout(
+      handsBatch.commit(),
+      'Превышено время ожидания записи карт игроков в Firestore.'
+    );
   } catch (error) {
-    if (error instanceof RoomActionError) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.WRITE,
+      'dealOnlineRound:handsBatch',
+      handsPath,
+      room
+    );
+  }
+
+  // Step 2: Publish round state on the room document after hands are persisted.
+  try {
+    await withTimeout(
+      updateDoc(roomRef, {
+        round: {
+          roundNumber: isNewGame ? 1 : room.round.roundNumber + 1,
+          dealerRole: nextDealer,
+          turnRole: nextTurn,
+          phase: 'OFFERING_TRUMP',
+          trump: '',
+          bidderRole: '',
+          lastWinnerRole: '',
+          pendingExtraDrawRole: '',
+        },
+        scores: {
+          hostScore: isNewGame ? 0 : room.scores.hostScore,
+          guestScore: isNewGame ? 0 : room.scores.guestScore,
+          hostRoundScore: 0,
+          guestRoundScore: 0,
+          hostCardCount: 5,
+          guestCardCount: 5,
+        },
+        board: {
+          offeredCard,
+          deck: remaining,
+          trickHostCard: null,
+          trickGuestCard: null,
+          playedCards: [],
+          roundBreakdown: null,
+        },
+        combos: {
+          hostAnnounced: [],
+          guestAnnounced: [],
+          hostDeclared: [],
+          guestDeclared: [],
+        },
+        flags: {
+          hostHasShown: false,
+          guestHasShown: false,
+          hostCanDeclare: true,
+          guestCanDeclare: true,
+          hostCanShow: true,
+          guestCanShow: true,
+          hostBlot: false,
+          guestBlot: false,
+        },
+        updatedAt: serverTimestamp(),
+      }),
+      'Превышено время ожидания обновления состояния стола в Firestore.'
+    );
+  } catch (error) {
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'dealOnlineRound:updateRoom',
+      roomPath,
+      room
+    );
   }
 };
 
@@ -719,41 +824,57 @@ export const onlineTakeTrump = async (
   ]).slice(0, 8);
   const otherRole: RoomRole = myRole === 'host' ? 'guest' : 'host';
   const firstTurn: RoomRole = room.round.dealerRole === 'host' ? 'guest' : 'host';
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
-    uid: myUid,
-    roomId: room.roomCode,
-    cards: newMyHand,
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'rooms', room.roomCode), {
-    round: {
-      ...room.round,
-      trump,
-      bidderRole: myRole,
-      phase: 'PLAYING',
-      pendingExtraDrawRole: otherRole,
-      turnRole: firstTurn,
-    },
-    scores: {
-      ...room.scores,
-      ...(myRole === 'host'
-        ? { hostCardCount: newMyHand.length }
-        : { guestCardCount: newMyHand.length }),
-    },
-    board: {
-      ...room.board,
-      deck: deck.map(sanitizeCard),
-      offeredCard: null,
-    },
-    updatedAt: serverTimestamp(),
-  });
+  const handPath = `rooms/${room.roomCode}/hands/${myUid}`;
+  const roomPath = `rooms/${room.roomCode}`;
 
   try {
-    await batch.commit();
+    await setDoc(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
+      uid: myUid,
+      roomId: room.roomCode,
+      cards: newMyHand,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${room.roomCode}`);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.WRITE,
+      'onlineTakeTrump:setHand',
+      handPath,
+      room
+    );
+  }
+
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      round: {
+        ...room.round,
+        trump,
+        bidderRole: myRole,
+        phase: 'PLAYING',
+        pendingExtraDrawRole: otherRole,
+        turnRole: firstTurn,
+      },
+      scores: {
+        ...room.scores,
+        ...(myRole === 'host'
+          ? { hostCardCount: newMyHand.length }
+          : { guestCardCount: newMyHand.length }),
+      },
+      board: {
+        ...room.board,
+        deck: deck.map(sanitizeCard),
+        offeredCard: null,
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'onlineTakeTrump:updateRoom',
+      roomPath,
+      room
+    );
   }
 };
 
@@ -767,36 +888,52 @@ export const onlineDrawExtraCards = async (
   const deck = [...room.board.deck];
   const extra = deck.splice(0, 3).map(sanitizeCard);
   const newMyHand = sortCards([...myHand.map(sanitizeCard), ...extra]).slice(0, 8);
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
-    uid: myUid,
-    roomId: room.roomCode,
-    cards: newMyHand,
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'rooms', room.roomCode), {
-    round: {
-      ...room.round,
-      pendingExtraDrawRole: '',
-    },
-    scores: {
-      ...room.scores,
-      ...(myRole === 'host'
-        ? { hostCardCount: newMyHand.length }
-        : { guestCardCount: newMyHand.length }),
-    },
-    board: {
-      ...room.board,
-      deck: deck.map(sanitizeCard),
-    },
-    updatedAt: serverTimestamp(),
-  });
+  const handPath = `rooms/${room.roomCode}/hands/${myUid}`;
+  const roomPath = `rooms/${room.roomCode}`;
 
   try {
-    await batch.commit();
+    await setDoc(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
+      uid: myUid,
+      roomId: room.roomCode,
+      cards: newMyHand,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${room.roomCode}`);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.WRITE,
+      'onlineDrawExtraCards:setHand',
+      handPath,
+      room
+    );
+  }
+
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      round: {
+        ...room.round,
+        pendingExtraDrawRole: '',
+      },
+      scores: {
+        ...room.scores,
+        ...(myRole === 'host'
+          ? { hostCardCount: newMyHand.length }
+          : { guestCardCount: newMyHand.length }),
+      },
+      board: {
+        ...room.board,
+        deck: deck.map(sanitizeCard),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'onlineDrawExtraCards:updateRoom',
+      roomPath,
+      room
+    );
   }
 };
 
@@ -976,61 +1113,78 @@ export const onlinePlayCard = async (
 
   const clearUnshown = trickIndex === 1 && !myHasShown;
 
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
-    uid: myUid,
-    roomId: room.roomCode,
-    cards: remainingHand.map(sanitizeCard),
-    updatedAt: serverTimestamp(),
-  });
-  batch.update(doc(db, 'rooms', room.roomCode), {
-    round: {
-      ...room.round,
-      turnRole: oppHasCard ? myRole : otherRole,
-    },
-    scores: {
-      ...room.scores,
-      ...(myRole === 'host'
-        ? { hostCardCount: remainingHand.length }
-        : { guestCardCount: remainingHand.length }),
-    },
-    board: {
-      ...room.board,
-      ...(myRole === 'host'
-        ? { trickHostCard: sanitizeCard(playedCard) }
-        : { trickGuestCard: sanitizeCard(playedCard) }),
-    },
-    combos: {
-      ...room.combos,
-      ...(myRole === 'host'
-        ? {
-            hostAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
-          }
-        : {
-            guestAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
-          }),
-    },
-    flags: {
-      ...room.flags,
-      ...(myRole === 'host'
-        ? {
-            hostBlot: newBlotDeclared,
-            ...(trickIndex === 0 ? { hostCanDeclare: false } : {}),
-            ...(clearUnshown ? { hostCanShow: false } : {}),
-          }
-        : {
-            guestBlot: newBlotDeclared,
-            ...(trickIndex === 0 ? { guestCanDeclare: false } : {}),
-            ...(clearUnshown ? { guestCanShow: false } : {}),
-          }),
-    },
-    updatedAt: serverTimestamp(),
-  });
+  const handPath = `rooms/${room.roomCode}/hands/${myUid}`;
+  const roomPath = `rooms/${room.roomCode}`;
 
   try {
-    await batch.commit();
+    await setDoc(doc(db, 'rooms', room.roomCode, 'hands', myUid), {
+      uid: myUid,
+      roomId: room.roomCode,
+      cards: remainingHand.map(sanitizeCard),
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rooms/${room.roomCode}`);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.WRITE,
+      'onlinePlayCard:setHand',
+      handPath,
+      room
+    );
+  }
+
+  try {
+    await updateDoc(doc(db, 'rooms', room.roomCode), {
+      round: {
+        ...room.round,
+        turnRole: oppHasCard ? myRole : otherRole,
+      },
+      scores: {
+        ...room.scores,
+        ...(myRole === 'host'
+          ? { hostCardCount: remainingHand.length }
+          : { guestCardCount: remainingHand.length }),
+      },
+      board: {
+        ...room.board,
+        ...(myRole === 'host'
+          ? { trickHostCard: sanitizeCard(playedCard) }
+          : { trickGuestCard: sanitizeCard(playedCard) }),
+      },
+      combos: {
+        ...room.combos,
+        ...(myRole === 'host'
+          ? {
+              hostAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
+            }
+          : {
+              guestAnnounced: clearUnshown ? [] : sanitizeComboList(myAnnounced),
+            }),
+      },
+      flags: {
+        ...room.flags,
+        ...(myRole === 'host'
+          ? {
+              hostBlot: newBlotDeclared,
+              ...(trickIndex === 0 ? { hostCanDeclare: false } : {}),
+              ...(clearUnshown ? { hostCanShow: false } : {}),
+            }
+          : {
+              guestBlot: newBlotDeclared,
+              ...(trickIndex === 0 ? { guestCanDeclare: false } : {}),
+              ...(clearUnshown ? { guestCanShow: false } : {}),
+            }),
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'onlinePlayCard:updateRoom',
+      roomPath,
+      room
+    );
   }
 };
 

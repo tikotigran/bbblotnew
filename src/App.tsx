@@ -257,6 +257,7 @@ export default function App() {
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoomDoc | null>(null);
   const [onlineHand, setOnlineHand] = useState<CardType[]>([]);
   const [onlineRoomError, setOnlineRoomError] = useState<string | null>(null);
+  const [onlineRoomDebug, setOnlineRoomDebug] = useState<string | null>(null);
   const [onlineRoomRetryNonce, setOnlineRoomRetryNonce] = useState(0);
   const [copiedRoomError, setCopiedRoomError] = useState(false);
   const [pendingInviteCode, setPendingInviteCode] = useState<string>(() => {
@@ -378,6 +379,7 @@ export default function App() {
     if (!authReady || !firebaseUser || !onlineRoomCode) {
       setOnlineRoom(null);
       setOnlineRoomError(null);
+      setOnlineRoomDebug(null);
       return;
     }
     const unsubRoom = subscribeOnlineRoom(
@@ -387,6 +389,7 @@ export default function App() {
           setOnlineRoom(room);
           if (room.status === 'waiting' || room.round.roundNumber > 0) {
             setOnlineRoomError(null);
+            setOnlineRoomDebug(null);
           }
           return;
         }
@@ -396,10 +399,13 @@ export default function App() {
         }
         setOnlineRoom(null);
         setOnlineRoomError('Стол не найден в Firestore или был закрыт.');
+        setOnlineRoomDebug(null);
       },
       (error) => {
         const msg = getRoomErrorMessage(error, 'Не удалось загрузить игровой стол.');
+        const debugSummary = extractRoomDebugSummary(error);
         setOnlineRoomError(msg);
+        setOnlineRoomDebug(debugSummary ? JSON.stringify(debugSummary, null, 2) : null);
         showToast(msg);
       }
     );
@@ -424,7 +430,9 @@ export default function App() {
       (cards) => setOnlineHand(cards),
       (error) => {
         const msg = getRoomErrorMessage(error, 'Не удалось загрузить карты на руке.');
+        const debugSummary = extractRoomDebugSummary(error);
         setOnlineRoomError(msg);
+        setOnlineRoomDebug(debugSummary ? JSON.stringify(debugSummary, null, 2) : null);
         showToast(msg);
       }
     );
@@ -543,11 +551,14 @@ export default function App() {
         .then(() => {
           dealingInFlightRef.current = false;
           setOnlineRoomError(null);
+          setOnlineRoomDebug(null);
         })
         .catch((err) => {
           dealingInFlightRef.current = false;
           const msg = getRoomErrorMessage(err, 'Не удалось раздать карты.');
+          const debugSummary = extractRoomDebugSummary(err);
           setOnlineRoomError(msg);
+          setOnlineRoomDebug(debugSummary ? JSON.stringify(debugSummary, null, 2) : null);
           showToast(msg);
         });
     } else if (!onlineRoom || (onlineRoom.round.roundNumber > 0 && !dealingInFlightRef.current)) {
@@ -3455,6 +3466,7 @@ export default function App() {
                         dealingRoomRef.current = null;
                         dealingInFlightRef.current = false;
                         setOnlineRoomError(null);
+                        setOnlineRoomDebug(null);
                         setOnlineRoomRetryNonce((n) => n + 1);
                       }}
                       className="btn-vivaro px-4 py-2 text-xs uppercase tracking-wider cursor-pointer"
@@ -3474,12 +3486,20 @@ export default function App() {
                     Ошибка синхронизации стола ({onlineRoomCode})
                   </div>
                   <p className="leading-relaxed select-text break-words">{onlineRoomError}</p>
+                  {onlineRoomDebug && (
+                    <pre className="max-h-36 overflow-auto rounded bg-black/40 border border-rose-400/20 p-2 text-[10px] font-mono text-rose-100 whitespace-pre-wrap break-all select-text">
+                      {onlineRoomDebug}
+                    </pre>
+                  )}
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => {
+                        const fullText = onlineRoomDebug
+                          ? `${onlineRoomError}\n\n${onlineRoomDebug}`
+                          : onlineRoomError;
                         void navigator.clipboard
-                          ?.writeText(onlineRoomError)
+                          ?.writeText(fullText)
                           .then(() => {
                             setCopiedRoomError(true);
                             setTimeout(() => setCopiedRoomError(false), 2000);
@@ -3494,7 +3514,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        dealingRoomRef.current = null;
+                        dealingInFlightRef.current = false;
                         setOnlineRoomError(null);
+                        setOnlineRoomDebug(null);
                         setOnlineRoomRetryNonce((n) => n + 1);
                       }}
                       className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-white cursor-pointer"

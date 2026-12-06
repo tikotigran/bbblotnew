@@ -228,6 +228,15 @@ service cloud.firestore {
         && isTimestampOrServerTime(data.updatedAt);
     }
 
+    function isHandReaderForRoom(roomData, uid) {
+      return roomData.hostUid == uid || roomData.guestUid == uid;
+    }
+
+    function isHandWriterForRoom(roomData, playerId, uid) {
+      return (roomData.hostUid == uid && (playerId == roomData.hostUid || playerId == roomData.guestUid))
+        || (roomData.guestUid == uid && uid == playerId);
+    }
+
     // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
@@ -297,33 +306,21 @@ service cloud.firestore {
         && existing().status == 'waiting'
         && existing().hostUid == request.auth.uid;
 
-      // --- Hands Subcollection (Master Gate + Owner-Only Read + Atomic Sync) ---
+      // --- Hands Subcollection (Master Gate + Owner-Only Read + Participant Sync) ---
       match /hands/{playerId} {
         allow get: if isSignedIn() && isValidRoomCode(roomId) && isValidId(playerId)
           && request.auth.uid == playerId
           && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && (
-            get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid
-            || get(/databases/$(database)/documents/rooms/$(roomId)).data.guestUid == request.auth.uid
-          );
+          && isHandReaderForRoom(get(/databases/$(database)/documents/rooms/$(roomId)).data, request.auth.uid);
         allow list: if isSignedIn() && isValidRoomCode(roomId)
           && resource.data.uid == request.auth.uid
           && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && (
-            get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid
-            || get(/databases/$(database)/documents/rooms/$(roomId)).data.guestUid == request.auth.uid
-          );
+          && isHandReaderForRoom(get(/databases/$(database)/documents/rooms/$(roomId)).data, request.auth.uid);
         allow create, update: if isSignedIn()
           && isValidRoomCode(roomId) && isValidId(playerId)
           && isValidPlayerHand(incoming(), playerId, roomId)
           && exists(/databases/$(database)/documents/rooms/$(roomId))
-          && (
-            get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid
-            || (
-              get(/databases/$(database)/documents/rooms/$(roomId)).data.guestUid == request.auth.uid
-              && request.auth.uid == playerId
-            )
-          );
+          && isHandWriterForRoom(get(/databases/$(database)/documents/rooms/$(roomId)).data, playerId, request.auth.uid);
         allow delete: if false;
       }
     }
