@@ -270,7 +270,9 @@ export default function App() {
   const initializedRef = useRef(false);
   const recordedMatchRef = useRef<string | null>(null);
   const dealingRoomRef = useRef<string | null>(null);
+  const dealingInFlightRef = useRef(false);
   const extraDrawRoomRef = useRef<string | null>(null);
+  const [dealStalled, setDealStalled] = useState(false);
   const showToastsRef = useRef(settings.showToasts);
 
   useEffect(() => {
@@ -383,7 +385,9 @@ export default function App() {
       (room, meta) => {
         if (room) {
           setOnlineRoom(room);
-          setOnlineRoomError(null);
+          if (room.status === 'waiting' || room.round.roundNumber > 0) {
+            setOnlineRoomError(null);
+          }
           return;
         }
         // Ignore transient empty cache or pending-write snapshots while server sync is settling.
@@ -532,21 +536,39 @@ export default function App() {
       myRole === 'host'
     ) {
       const key = `${onlineRoom.roomCode}-0-${onlineRoomRetryNonce}`;
-      if (dealingRoomRef.current === key) return;
+      if (dealingRoomRef.current === key || dealingInFlightRef.current) return;
       dealingRoomRef.current = key;
+      dealingInFlightRef.current = true;
       void dealOnlineRound(onlineRoom, true)
         .then(() => {
+          dealingInFlightRef.current = false;
           setOnlineRoomError(null);
         })
         .catch((err) => {
+          dealingInFlightRef.current = false;
           const msg = getRoomErrorMessage(err, 'Не удалось раздать карты.');
           setOnlineRoomError(msg);
           showToast(msg);
         });
-    } else if (!onlineRoom || onlineRoom.round.roundNumber > 0) {
+    } else if (!onlineRoom || (onlineRoom.round.roundNumber > 0 && !dealingInFlightRef.current)) {
       dealingRoomRef.current = null;
     }
   }, [isOnline, onlineRoom, myRole, onlineRoomRetryNonce, showToast]);
+
+  // Offer a manual retry button if dealing takes longer than 4 seconds
+  useEffect(() => {
+    if (
+      currentScreen === 'GAME' &&
+      onlineRoom?.status === 'playing' &&
+      onlineRoom.round.roundNumber === 0 &&
+      !onlineRoomError
+    ) {
+      setDealStalled(false);
+      const timer = window.setTimeout(() => setDealStalled(true), 4000);
+      return () => window.clearTimeout(timer);
+    }
+    setDealStalled(false);
+  }, [currentScreen, onlineRoom?.status, onlineRoom?.round.roundNumber, onlineRoomError, onlineRoomRetryNonce]);
 
   // Non-taker automatically draws 3 extra cards after opponent takes trump
   useEffect(() => {
@@ -3426,6 +3448,20 @@ export default function App() {
                         : 'Подключение к столу...'}
                     </span>
                   </p>
+                  {dealStalled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dealingRoomRef.current = null;
+                        dealingInFlightRef.current = false;
+                        setOnlineRoomError(null);
+                        setOnlineRoomRetryNonce((n) => n + 1);
+                      }}
+                      className="btn-vivaro px-4 py-2 text-xs uppercase tracking-wider cursor-pointer"
+                    >
+                      {myRole === 'host' ? 'Повторить раздачу' : 'Обновить стол'}
+                    </button>
+                  )}
                 </div>
               ) : null}
 

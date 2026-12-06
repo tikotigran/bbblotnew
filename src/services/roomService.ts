@@ -614,90 +614,90 @@ export const dealOnlineRound = async (
   if (!room.guestUid || room.status === 'finished') return;
   const path = `rooms/${room.roomCode}`;
   const roomRef = doc(db, 'rooms', room.roomCode);
+  const hostHandRef = doc(db, 'rooms', room.roomCode, 'hands', room.hostUid);
+  const guestHandRef = doc(db, 'rooms', room.roomCode, 'hands', room.guestUid);
+
+  const deck = createDeck().map(sanitizeCard);
+  const hostHand = sortCards(deck.slice(0, 5));
+  const guestHand = sortCards(deck.slice(5, 10));
+  const offeredCard = deck[10];
+  const remaining = deck.slice(11);
+
+  const nextDealer: RoomRole = room.round.dealerRole === 'host' ? 'guest' : 'host';
+  const nextTurn: RoomRole = nextDealer === 'host' ? 'guest' : 'host';
+
+  const batch = writeBatch(db);
+  batch.set(hostHandRef, {
+    uid: room.hostUid,
+    roomId: room.roomCode,
+    cards: hostHand,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(guestHandRef, {
+    uid: room.guestUid,
+    roomId: room.roomCode,
+    cards: guestHand,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(roomRef, {
+    round: {
+      roundNumber: isNewGame ? 1 : room.round.roundNumber + 1,
+      dealerRole: nextDealer,
+      turnRole: nextTurn,
+      phase: 'OFFERING_TRUMP',
+      trump: '',
+      bidderRole: '',
+      lastWinnerRole: '',
+      pendingExtraDrawRole: '',
+    },
+    scores: {
+      hostScore: isNewGame ? 0 : room.scores.hostScore,
+      guestScore: isNewGame ? 0 : room.scores.guestScore,
+      hostRoundScore: 0,
+      guestRoundScore: 0,
+      hostCardCount: 5,
+      guestCardCount: 5,
+    },
+    board: {
+      offeredCard,
+      deck: remaining,
+      trickHostCard: null,
+      trickGuestCard: null,
+      playedCards: [],
+      roundBreakdown: null,
+    },
+    combos: {
+      hostAnnounced: [],
+      guestAnnounced: [],
+      hostDeclared: [],
+      guestDeclared: [],
+    },
+    flags: {
+      hostHasShown: false,
+      guestHasShown: false,
+      hostCanDeclare: true,
+      guestCanDeclare: true,
+      hostCanShow: true,
+      guestCanShow: true,
+      hostBlot: false,
+      guestBlot: false,
+    },
+    updatedAt: serverTimestamp(),
+  });
 
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(roomRef);
-      if (!snap.exists()) return;
-      const live = snap.data() as OnlineRoomDoc;
-      if (!live.guestUid || live.status !== 'playing') return;
-      if (isNewGame) {
-        if (live.round.roundNumber !== 0 && live.round.phase !== 'GAME_OVER') return;
-      } else if (live.round.roundNumber !== room.round.roundNumber) {
-        return;
-      }
-
-      const deck = createDeck().map(sanitizeCard);
-      const hostHand = sortCards(deck.slice(0, 5));
-      const guestHand = sortCards(deck.slice(5, 10));
-      const offeredCard = deck[10];
-      const remaining = deck.slice(11);
-
-      const nextDealer: RoomRole = live.round.dealerRole === 'host' ? 'guest' : 'host';
-      const nextTurn: RoomRole = nextDealer === 'host' ? 'guest' : 'host';
-
-      const hostHandRef = doc(db, 'rooms', live.roomCode, 'hands', live.hostUid);
-      const guestHandRef = doc(db, 'rooms', live.roomCode, 'hands', live.guestUid);
-
-      tx.set(hostHandRef, {
-        uid: live.hostUid,
-        roomId: live.roomCode,
-        cards: hostHand,
-        updatedAt: serverTimestamp(),
-      });
-      tx.set(guestHandRef, {
-        uid: live.guestUid,
-        roomId: live.roomCode,
-        cards: guestHand,
-        updatedAt: serverTimestamp(),
-      });
-      tx.update(roomRef, {
-        round: {
-          roundNumber: isNewGame ? 1 : live.round.roundNumber + 1,
-          dealerRole: nextDealer,
-          turnRole: nextTurn,
-          phase: 'OFFERING_TRUMP',
-          trump: '',
-          bidderRole: '',
-          lastWinnerRole: '',
-          pendingExtraDrawRole: '',
-        },
-        scores: {
-          hostScore: isNewGame ? 0 : live.scores.hostScore,
-          guestScore: isNewGame ? 0 : live.scores.guestScore,
-          hostRoundScore: 0,
-          guestRoundScore: 0,
-          hostCardCount: 5,
-          guestCardCount: 5,
-        },
-        board: {
-          offeredCard,
-          deck: remaining,
-          trickHostCard: null,
-          trickGuestCard: null,
-          playedCards: [],
-          roundBreakdown: null,
-        },
-        combos: {
-          hostAnnounced: [],
-          guestAnnounced: [],
-          hostDeclared: [],
-          guestDeclared: [],
-        },
-        flags: {
-          hostHasShown: false,
-          guestHasShown: false,
-          hostCanDeclare: true,
-          guestCanDeclare: true,
-          hostCanShow: true,
-          guestCanShow: true,
-          hostBlot: false,
-          guestBlot: false,
-        },
-        updatedAt: serverTimestamp(),
-      });
-    });
+    await Promise.race([
+      batch.commit(),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => {
+          reject(new RoomActionError('Превышено время ожидания раздачи карт в Firestore.'));
+        }, 12_000);
+      }),
+    ]);
   } catch (error) {
+    if (error instanceof RoomActionError) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 };
