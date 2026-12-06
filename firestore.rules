@@ -281,11 +281,19 @@ service cloud.firestore {
         && isTimestampOrServerTime(incoming().createdAt)
         && isTimestampOrServerTime(incoming().updatedAt);
       allow update: if isSignedIn() && isValidRoomCode(roomId)
-        && isValidGameRoom(incoming())
         && existing().status != 'finished'
         && incoming().roomCode == existing().roomCode
         && incoming().hostUid == existing().hostUid
         && incoming().hostShortId == existing().hostShortId
+        && incoming().status in ['waiting', 'playing', 'finished']
+        && incoming().round is map
+        && incoming().scores is map
+        && incoming().board is map
+        && incoming().board.deck is list && incoming().board.deck.size() <= 24
+        && incoming().board.playedCards is list && incoming().board.playedCards.size() <= 8
+        && incoming().combos is map
+        && incoming().flags is map
+        && isTimestampOrServerTime(incoming().updatedAt)
         && (
           // Action 1: Any authenticated user joins an open waiting room
           (
@@ -294,12 +302,15 @@ service cloud.firestore {
             && request.auth.uid != existing().hostUid
             && incoming().guestUid == request.auth.uid
             && incoming().status in ['waiting', 'playing']
+            && incoming().guestName is string && incoming().guestName.size() <= 24
+            && isValidOptionalShortId(incoming().guestShortId)
           )
           ||
-          // Action 2: Active participant updates room state during gameplay or cancels/heartbeats
+          // Action 2: Active participant updates room state during waiting/playing or ends the game
           (
             (request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid)
             && incoming().guestUid == existing().guestUid
+            && (existing().status == 'playing' || incoming().status in ['waiting', 'playing', 'finished'])
           )
         );
       allow delete: if isSignedIn() && isVerified() && isValidRoomCode(roomId)
