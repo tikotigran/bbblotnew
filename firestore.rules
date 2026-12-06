@@ -18,12 +18,6 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isRecentServerTime(ts) {
-      return ts is timestamp
-        && ts >= request.time - duration.value(120, 's')
-        && ts <= request.time + duration.value(120, 's');
-    }
-
     function isTimestampOrServerTime(ts) {
       return ts == request.time || ts is timestamp;
     }
@@ -300,16 +294,23 @@ service cloud.firestore {
         && !incoming().diff(existing()).affectedKeys().hasAny(['createdAt'])
         && isIncomingServerTime(incoming().updatedAt)
         && (
-          // Action 1: Any verified player joins an active open waiting room
+          // Action 1: Any verified player joins an open waiting room
           (
             existing().status == 'waiting'
             && existing().guestUid == ''
-            && isRecentServerTime(existing().updatedAt)
             && request.auth.uid != existing().hostUid
             && incoming().guestUid == request.auth.uid
-            && incoming().status == 'playing'
+            && incoming().status in ['waiting', 'playing']
+            && incoming().winnerUid == existing().winnerUid
+            && incoming().combos == existing().combos
+            && incoming().round.roundNumber == 0
+            && incoming().scores.hostScore == 0
+            && incoming().scores.guestScore == 0
+            && incoming().scores.hostRoundScore == 0
+            && incoming().scores.guestRoundScore == 0
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'guestUid', 'guestName', 'guestShortId', 'status', 'updatedAt'
+              'guestUid', 'guestName', 'guestShortId', 'status',
+              'round', 'board', 'scores', 'flags', 'updatedAt'
             ])
           )
           ||
