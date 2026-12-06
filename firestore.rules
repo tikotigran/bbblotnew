@@ -22,15 +22,6 @@ service cloud.firestore {
       return ts == request.time || ts is timestamp;
     }
 
-    function isIncomingServerTime(ts) {
-      return ts == request.time
-        || (
-          ts is timestamp
-          && ts >= request.time - duration.value(60, 's')
-          && ts <= request.time + duration.value(60, 's')
-        );
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
@@ -249,18 +240,14 @@ service cloud.firestore {
       allow create: if isSignedIn() && isVerified() && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserProfile(incoming())
-        && isIncomingServerTime(incoming().createdAt)
-        && isIncomingServerTime(incoming().updatedAt);
+        && isTimestampOrServerTime(incoming().createdAt)
+        && isTimestampOrServerTime(incoming().updatedAt);
       allow update: if isSignedIn() && isVerified() && isValidId(userId)
         && request.auth.uid == userId
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().shortId == existing().shortId
-        && !incoming().diff(existing()).affectedKeys().hasAny(['createdAt'])
-        && isIncomingServerTime(incoming().updatedAt)
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'nickname', 'avatarId', 'balance', 'gamesPlayed', 'wins', 'registrationComplete', 'updatedAt'
-        ]);
+        && incoming().createdAt == existing().createdAt;
       allow delete: if false;
     }
 
@@ -282,62 +269,28 @@ service cloud.firestore {
         && incoming().guestUid == ''
         && incoming().status == 'waiting'
         && incoming().winnerUid == ''
-        && isIncomingServerTime(incoming().createdAt)
-        && isIncomingServerTime(incoming().updatedAt);
-      allow update: if isSignedIn() && isVerified() && isValidRoomCode(roomId)
+        && isTimestampOrServerTime(incoming().createdAt)
+        && isTimestampOrServerTime(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidRoomCode(roomId)
         && isValidGameRoom(incoming())
         && existing().status != 'finished'
         && incoming().roomCode == existing().roomCode
         && incoming().hostUid == existing().hostUid
         && incoming().hostShortId == existing().hostShortId
-        && !incoming().diff(existing()).affectedKeys().hasAny(['createdAt', 'config'])
-        && isIncomingServerTime(incoming().updatedAt)
         && (
-          // Action 1: Any verified player joins an open waiting room
+          // Action 1: Any authenticated user joins an open waiting room
           (
             existing().status == 'waiting'
             && existing().guestUid == ''
             && request.auth.uid != existing().hostUid
             && incoming().guestUid == request.auth.uid
             && incoming().status in ['waiting', 'playing']
-            && incoming().winnerUid == existing().winnerUid
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'guestUid', 'guestName', 'guestShortId', 'status',
-              'round', 'board', 'scores', 'flags', 'updatedAt'
-            ])
           )
           ||
-          // Action 2: Active participant updates room state during gameplay
+          // Action 2: Active participant updates room state during gameplay or cancels/heartbeats
           (
-            existing().status == 'playing'
-            && (request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid)
+            (request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid)
             && incoming().guestUid == existing().guestUid
-            && incoming().guestName == existing().guestName
-            && incoming().guestShortId == existing().guestShortId
-            && incoming().status in ['playing', 'finished']
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'winnerUid', 'round', 'scores', 'board', 'combos', 'flags', 'updatedAt'
-            ])
-          )
-          ||
-          // Action 3: Host cancels a waiting room before a guest joins
-          (
-            existing().status == 'waiting'
-            && request.auth.uid == existing().hostUid
-            && incoming().status == 'finished'
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'updatedAt'
-            ])
-          )
-          ||
-          // Action 4: Host refreshes waiting room presence heartbeat
-          (
-            existing().status == 'waiting'
-            && request.auth.uid == existing().hostUid
-            && incoming().status == 'waiting'
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'updatedAt'
-            ])
           )
         );
       allow delete: if isSignedIn() && isVerified() && isValidRoomCode(roomId)
@@ -346,8 +299,7 @@ service cloud.firestore {
 
       // --- Hands Subcollection (Master Gate + Owner-Only Read + Atomic Sync) ---
       match /hands/{playerId} {
-        allow get: if isSignedIn() && isVerified()
-          && isValidRoomCode(roomId) && isValidId(playerId)
+        allow get: if isSignedIn() && isValidRoomCode(roomId) && isValidId(playerId)
           && request.auth.uid == playerId
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && (
@@ -355,10 +307,9 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/rooms/$(roomId)).data.guestUid == request.auth.uid
           );
         allow list: if false;
-        allow create, update: if isSignedIn() && isVerified()
+        allow create, update: if isSignedIn()
           && isValidRoomCode(roomId) && isValidId(playerId)
           && isValidPlayerHand(incoming(), playerId, roomId)
-          && isIncomingServerTime(incoming().updatedAt)
           && exists(/databases/$(database)/documents/rooms/$(roomId))
           && (
             get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid
@@ -367,7 +318,7 @@ service cloud.firestore {
               && request.auth.uid == playerId
             )
           )
-          && isIncomingServerTime(getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.updatedAt);
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomId));
         allow delete: if false;
       }
     }
