@@ -16,6 +16,8 @@ import {
   calculateRoundScore,
   canPlayCard,
   resolveTrick,
+  getStrongestCombo,
+  compareCombinations,
 } from './logic/gameLogic';
 import {
   decideBotBid,
@@ -193,6 +195,99 @@ const translateCombo = (type: string, highRank?: Rank, isConfirmed?: boolean) =>
   return prefix + translated + growth;
 };
 
+const mergeUniqueCombos = (...lists: Combination[][]): Combination[] => {
+  const seen = new Set<string>();
+  const merged: Combination[] = [];
+  for (const list of lists) {
+    for (const combo of list) {
+      const key = `${combo.type}|${(combo.cardIds ?? []).join(',')}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(combo);
+      }
+    }
+  }
+  return merged;
+};
+
+const formatComboBadges = (combos: Combination[], hasBlot: boolean): string | null => {
+  const parts: string[] = [];
+  const terzes = combos.filter((c) => c.type === 'Terz');
+  const fifties = combos.filter((c) => c.type === 'Fifty');
+  const hundreds = combos.filter((c) => c.type === 'Hundred');
+  const carres = combos.filter((c) => c.type === 'Carre');
+
+  if (terzes.length > 1) {
+    parts.push(`${terzes.length} терца (${terzes.reduce((s, c) => s + c.points, 0)})`);
+  } else if (terzes.length === 1) {
+    parts.push('Терц (20)');
+  }
+
+  if (fifties.length > 1) {
+    parts.push(`${fifties.length}× 50 (${fifties.reduce((s, c) => s + c.points, 0)})`);
+  } else if (fifties.length === 1) {
+    parts.push('50');
+  }
+
+  if (hundreds.length > 1) {
+    parts.push(`${hundreds.length}× 100 (${hundreds.reduce((s, c) => s + c.points, 0)})`);
+  } else if (hundreds.length === 1) {
+    parts.push('100');
+  }
+
+  for (const carre of carres) {
+    parts.push(`Каре (${carre.points})`);
+  }
+
+  if (hasBlot) {
+    parts.push('Блот (20)');
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null;
+};
+
+const COMBO_CARD_RANK_ORDER: Record<string, number> = {
+  '7': 0,
+  '8': 1,
+  [Rank.NINE]: 2,
+  [Rank.TEN]: 3,
+  [Rank.JACK]: 4,
+  [Rank.QUEEN]: 5,
+  [Rank.KING]: 6,
+  [Rank.ACE]: 7,
+};
+
+const parseComboCards = (combos: Combination[]): CardType[] => {
+  const seen = new Set<string>();
+  const cards: CardType[] = [];
+  const validSuits = new Set<string>(Object.values(Suit));
+  const validRanks = new Set<string>(Object.values(Rank));
+
+  for (const combo of combos) {
+    for (const rawId of combo.cardIds ?? []) {
+      if (seen.has(rawId)) continue;
+      const dashIdx = rawId.indexOf('-');
+      if (dashIdx <= 0) continue;
+      const suitStr = rawId.slice(0, dashIdx);
+      const rankStr = rawId.slice(dashIdx + 1);
+      if (!validSuits.has(suitStr) || !validRanks.has(rankStr)) continue;
+      seen.add(rawId);
+      cards.push({
+        id: rawId,
+        suit: suitStr as Suit,
+        rank: rankStr as Rank,
+      });
+    }
+  }
+
+  return cards.sort((a, b) => {
+    if (SUIT_ORDER[a.suit] !== SUIT_ORDER[b.suit]) {
+      return SUIT_ORDER[a.suit] - SUIT_ORDER[b.suit];
+    }
+    return (COMBO_CARD_RANK_ORDER[a.rank] ?? 0) - (COMBO_CARD_RANK_ORDER[b.rank] ?? 0);
+  });
+};
+
 const suitGlyph = (suit: Suit | TrumpType) => {
   switch (suit) {
     case Suit.HEARTS:
@@ -273,6 +368,8 @@ export default function App() {
   const dealingRoomRef = useRef<string | null>(null);
   const dealingInFlightRef = useRef(false);
   const extraDrawRoomRef = useRef<string | null>(null);
+  const lastSeenOppComboSigRef = useRef<string>('');
+  const lastSeenOppBlotSigRef = useRef<string>('');
   const [dealStalled, setDealStalled] = useState(false);
   const showToastsRef = useRef(settings.showToasts);
 
@@ -786,6 +883,62 @@ export default function App() {
       ? onlineRoom?.guestShortId || '0000000'
       : onlineRoom?.hostShortId || '0000000'
     : '3520297';
+
+  // Reveal opponent's shown combinations & Blot in online mode
+  useEffect(() => {
+    if (!isOnline || !onlineRoom || currentScreen !== 'GAME') {
+      lastSeenOppComboSigRef.current = '';
+      lastSeenOppBlotSigRef.current = '';
+      return;
+    }
+
+    const roundPrefix = `${onlineRoom.roomCode}-${onlineRoom.round.roundNumber}`;
+    const declaredSig =
+      activeState.declaredCombos.ai.length > 0
+        ? `${roundPrefix}|${activeState.declaredCombos.ai
+            .map((c) => `${c.type}:${(c.cardIds ?? []).join(',')}`)
+            .join(';')}`
+        : '';
+
+    if (declaredSig && declaredSig !== lastSeenOppComboSigRef.current) {
+      lastSeenOppComboSigRef.current = declaredSig;
+      const badge = formatComboBadges(activeState.declaredCombos.ai, false);
+      if (badge) {
+        showToast(`${opponentLabel} показал: ${badge}`);
+      }
+      setShowingCombos((prev) => ({ ...prev, ai: true }));
+      const timer = window.setTimeout(() => {
+        setShowingCombos((prev) => ({ ...prev, ai: false }));
+      }, 3200);
+      return () => window.clearTimeout(timer);
+    }
+    if (!declaredSig) {
+      lastSeenOppComboSigRef.current = '';
+    }
+  }, [
+    isOnline,
+    onlineRoom,
+    currentScreen,
+    activeState.declaredCombos.ai,
+    opponentLabel,
+    showToast,
+  ]);
+
+  useEffect(() => {
+    if (!isOnline || !onlineRoom || currentScreen !== 'GAME') {
+      lastSeenOppBlotSigRef.current = '';
+      return;
+    }
+    const blotSig = activeState.blotDeclared.ai
+      ? `${onlineRoom.roomCode}-${onlineRoom.round.roundNumber}-blot`
+      : '';
+    if (blotSig && blotSig !== lastSeenOppBlotSigRef.current) {
+      lastSeenOppBlotSigRef.current = blotSig;
+      showToast(`${opponentLabel}: БЛОТ! +20`);
+    } else if (!blotSig) {
+      lastSeenOppBlotSigRef.current = '';
+    }
+  }, [isOnline, onlineRoom, currentScreen, activeState.blotDeclared.ai, opponentLabel, showToast]);
 
   // Record finished match into user profile stats & balance
   useEffect(() => {
@@ -1309,7 +1462,8 @@ export default function App() {
       if (
         activeState.turn !== 'player' ||
         activeState.playedCards.length > 0 ||
-        !activeState.canDeclare.player
+        !activeState.canDeclare.player ||
+        activeState.allCombinationsDisabled
       ) {
         return;
       }
@@ -1317,37 +1471,55 @@ export default function App() {
       const playerCombosOfType = activeState.combos.player.filter((c) => c.type === type);
       if (playerCombosOfType.length === 0) return;
 
-      const aiCombos = activeState.announcedCombos.ai;
-      const aiStrongest = aiCombos.length > 0 ? aiCombos[0] : null;
+      const nextPlayerCombos = mergeUniqueCombos(
+        activeState.announcedCombos.player,
+        playerCombosOfType
+      );
+      const playerTypeStrongest = getStrongestCombo(playerCombosOfType);
+      const aiStrongest = getStrongestCombo(activeState.announcedCombos.ai);
 
       if (aiStrongest && COMBO_HIERARCHY[type] < COMBO_HIERARCHY[aiStrongest.type]) {
         showToast(`Ваш ${translateCombo(type)} младше комбинации соперника`);
         return;
       }
 
-      const bestOfType = playerCombosOfType.reduce((a, b) =>
-        a.strength > b.strength ? a : b
-      );
+      const isPlayerFirstTurn = activeState.dealer === 'ai';
 
       if (isOnline && onlineRoom) {
-        void onlineAnnounceCombo(onlineRoom, myRole, bestOfType)
-          .then(() => showToast(`Объявлено: ${translateCombo(type)}`))
+        void onlineAnnounceCombo(onlineRoom, myRole, nextPlayerCombos)
+          .then((ok) => {
+            if (ok) {
+              const label = formatComboBadges(nextPlayerCombos, false) || translateCombo(type);
+              showToast(`Объявлено: ${label}`);
+            } else {
+              showToast('Комбинацию можно объявить только до первого хода');
+            }
+          })
           .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось объявить комбинацию.')));
         setIsComboMenuOpen(false);
         return;
       }
 
-      const hasConflict = Boolean(aiStrongest && aiStrongest.type === type);
+      const hasConflict = Boolean(
+        aiStrongest && playerTypeStrongest && aiStrongest.type === playerTypeStrongest.type
+      );
+      const playerBeatsAi = Boolean(
+        aiStrongest &&
+          playerTypeStrongest &&
+          compareCombinations(
+            playerTypeStrongest,
+            aiStrongest,
+            activeState.trump,
+            isPlayerFirstTurn
+          ) > 0
+      );
 
       setState((prev) => ({
         ...prev,
         announcedCombos: {
           ...prev.announcedCombos,
-          player: [bestOfType],
-          ai:
-            aiStrongest && COMBO_HIERARCHY[type] > COMBO_HIERARCHY[aiStrongest.type]
-              ? []
-              : prev.announcedCombos.ai,
+          player: nextPlayerCombos,
+          ai: playerBeatsAi ? [] : prev.announcedCombos.ai,
         },
         hasConfirmedGrowth: {
           ...prev.hasConfirmedGrowth,
@@ -1357,10 +1529,11 @@ export default function App() {
       }));
 
       if (hasConflict) {
-        setTimeout(() => setConflictType(type), 600);
+        setTimeout(() => setConflictType(type), 450);
         showToast(`Спорный рост: ${translateCombo(type)}`);
       } else {
-        showToast(`Объявлено: ${translateCombo(type)}`);
+        const label = formatComboBadges(nextPlayerCombos, false) || translateCombo(type);
+        showToast(`Объявлено: ${label}`);
       }
       setIsComboMenuOpen(false);
     },
@@ -1372,81 +1545,100 @@ export default function App() {
     const pCombo = state.combos.player.find(
       (c) => c.type === conflictType && c.highRank === rank
     );
-    const aCombo = state.announcedCombos.ai[0];
+    const aCombo = getStrongestCombo(state.announcedCombos.ai);
     if (!pCombo || !aCombo) {
       setConflictType(null);
       return;
     }
 
-    if (pCombo.strength > aCombo.strength) {
+    const cmp = compareCombinations(pCombo, aCombo, state.trump, state.dealer === 'ai');
+    if (cmp > 0) {
+      const pAll = mergeUniqueCombos(
+        state.announcedCombos.player,
+        state.combos.player
+      );
       setState((prev) => ({
         ...prev,
-        announcedCombos: { player: [pCombo], ai: [] },
+        announcedCombos: { player: pAll, ai: [] },
         hasConfirmedGrowth: { player: true, ai: true },
       }));
       showToast(`Ваш ${translateCombo(conflictType)} старше!`);
-    } else if (aCombo.strength > pCombo.strength) {
-      setState((prev) => ({
-        ...prev,
-        announcedCombos: { player: [], ai: [aCombo] },
-        hasConfirmedGrowth: { player: true, ai: true },
-      }));
-      showToast(`${translateCombo(conflictType)} AI старше`);
     } else {
       setState((prev) => ({
         ...prev,
-        announcedCombos: { player: [], ai: [] },
+        announcedCombos: { player: [], ai: state.combos.ai },
         hasConfirmedGrowth: { player: true, ai: true },
       }));
-      showToast('Ничья по росту: комбинации сгорают');
+      showToast(`${translateCombo(conflictType)} AI старше`);
     }
     setConflictType(null);
   };
 
   const handleShowCombos = useCallback(() => {
     if (
+      activeState.phase !== 'PLAYING' ||
       activeState.turn !== 'player' ||
-      activeState.playedCards.length !== 1 ||
-      !activeState.canShow.player
+      activeState.playedCards.length > 1 ||
+      activeState.hasShownCombos.player ||
+      !activeState.canShow.player ||
+      activeState.allCombinationsDisabled
     ) {
       return;
     }
 
-    const pCombos = activeState.announcedCombos.player;
-    const aCombos = activeState.announcedCombos.ai;
-    const pStrongest =
-      pCombos.length > 0
-        ? pCombos.reduce((a, b) => (a.strength > b.strength ? a : b))
-        : null;
-    const aStrongest =
-      aCombos.length > 0
-        ? aCombos.reduce((a, b) => (a.strength > b.strength ? a : b))
-        : null;
+    const pCombos = mergeUniqueCombos(
+      activeState.announcedCombos.player,
+      activeState.combos.player
+    );
+    if (pCombos.length === 0) return;
 
+    if (isOnline && onlineRoom) {
+      void onlineShowCombos(onlineRoom, myRole, pCombos)
+        .then((res) => {
+          if (res.lostToOpponent) {
+            showToast('Комбинация соперника старше — ваша аннулирована');
+            return;
+          }
+          if (!res.shown) {
+            showToast('Сейчас нельзя показать комбинацию');
+            return;
+          }
+          playChimeSound(true);
+          const badge = formatComboBadges(pCombos, false) || 'Комбинация';
+          showToast(`Показано: ${badge} (+${res.totalPoints} очк.)`);
+          setShowingCombos((prev) => ({ ...prev, player: true }));
+          window.setTimeout(() => {
+            setShowingCombos((prev) => ({ ...prev, player: false }));
+          }, 3000);
+        })
+        .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось показать комбинацию.')));
+      return;
+    }
+
+    const pStrongest = getStrongestCombo(pCombos);
+    const aPool = mergeUniqueCombos(activeState.declaredCombos.ai, activeState.announcedCombos.ai);
+    const aStrongest = getStrongestCombo(aPool);
+    const isPlayerFirstTurn = activeState.dealer === 'ai';
     const canShow = Boolean(
-      pStrongest && (!aStrongest || pStrongest.strength > aStrongest.strength)
+      pStrongest &&
+        (!aStrongest ||
+          compareCombinations(pStrongest, aStrongest, activeState.trump, isPlayerFirstTurn) > 0)
     );
 
     if (!canShow) {
       showToast('Ваша комбинация слабее и аннулирована');
-      if (!isOnline) {
-        setState((prev) => ({
-          ...prev,
-          announcedCombos: { ...prev.announcedCombos, player: [] },
-        }));
-      }
+      setState((prev) => ({
+        ...prev,
+        announcedCombos: { ...prev.announcedCombos, player: [] },
+        hasShownCombos: { ...prev.hasShownCombos, player: true },
+        canShow: { ...prev.canShow, player: false },
+      }));
       return;
     }
 
     const totalPoints = pCombos.reduce((sum, c) => sum + c.points, 0);
+    const prevAiDeclaredPoints = activeState.declaredCombos.ai.reduce((sum, c) => sum + c.points, 0);
     playChimeSound(true);
-
-    if (isOnline && onlineRoom) {
-      void onlineShowCombos(onlineRoom, myRole, pCombos)
-        .then(() => showToast(`Показано: +${totalPoints} очков`))
-        .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось показать комбинацию.')));
-      return;
-    }
 
     setShowingCombos((prev) => ({ ...prev, player: true }));
     setState((prev) => ({ ...prev, isShowingCombo: true }));
@@ -1458,13 +1650,17 @@ export default function App() {
 
     setState((prev) => ({
       ...prev,
-      declaredCombos: { ...prev.declaredCombos, player: pCombos },
+      announcedCombos: { player: pCombos, ai: [] },
+      declaredCombos: { player: pCombos, ai: [] },
       hasShownCombos: { ...prev.hasShownCombos, player: true },
+      canShow: { ...prev.canShow, player: false },
+      canDeclare: { ...prev.canDeclare, player: false },
       playerRoundScore: prev.playerRoundScore + totalPoints,
-      announcedCombos: { ...prev.announcedCombos, ai: [] },
+      aiRoundScore: Math.max(0, prev.aiRoundScore - prevAiDeclaredPoints),
     }));
 
-    showToast(`Показано: +${totalPoints} очков`);
+    const badge = formatComboBadges(pCombos, false) || 'Комбинация';
+    showToast(`Показано: ${badge} (+${totalPoints} очк.)`);
   }, [activeState, isOnline, onlineRoom, myRole, showToast]);
 
   // AI Combo Announcement (local match only)
@@ -1473,40 +1669,42 @@ export default function App() {
     if (
       currentScreen === 'GAME' &&
       state.phase === 'PLAYING' &&
+      !state.allCombinationsDisabled &&
       state.turn === 'ai' &&
       state.playedCards.length === 0 &&
       state.announcedCombos.ai.length === 0 &&
       state.canDeclare.ai &&
       state.combos.ai.length > 0
     ) {
-      const bestAi = state.combos.ai.reduce((a, b) =>
-        a.strength > b.strength ? a : b
-      );
-      const playerStrongest =
-        state.announcedCombos.player.length > 0 ? state.announcedCombos.player[0] : null;
+      const bestAi = getStrongestCombo(state.combos.ai);
+      if (!bestAi) return;
+      const playerStrongest = getStrongestCombo(state.announcedCombos.player);
 
       if (playerStrongest && COMBO_HIERARCHY[bestAi.type] < COMBO_HIERARCHY[playerStrongest.type]) {
         return;
       }
 
       const hasConflict = Boolean(playerStrongest && playerStrongest.type === bestAi.type);
+      const aiBeatsPlayer = Boolean(
+        playerStrongest &&
+          compareCombinations(bestAi, playerStrongest, state.trump, state.dealer === 'player') > 0
+      );
+
       setState((prev) => ({
         ...prev,
         announcedCombos: {
           ...prev.announcedCombos,
-          ai: [bestAi],
-          player:
-            playerStrongest && COMBO_HIERARCHY[bestAi.type] > COMBO_HIERARCHY[playerStrongest.type]
-              ? []
-              : prev.announcedCombos.player,
+          ai: state.combos.ai,
+          player: aiBeatsPlayer ? [] : prev.announcedCombos.player,
         },
         hasConfirmedGrowth: { ...prev.hasConfirmedGrowth, ai: !hasConflict },
       }));
 
       if (hasConflict) {
-        setTimeout(() => setConflictType(bestAi.type), 600);
+        setTimeout(() => setConflictType(bestAi.type), 500);
       } else {
-        showToast(`AI объявил: ${translateCombo(bestAi.type)}`);
+        const badge = formatComboBadges(state.combos.ai, false) || translateCombo(bestAi.type);
+        showToast(`AI объявил: ${badge}`);
       }
     }
   }, [
@@ -1514,12 +1712,15 @@ export default function App() {
     settings.botsEnabled,
     currentScreen,
     state.phase,
+    state.allCombinationsDisabled,
     state.turn,
     state.playedCards.length,
     state.combos.ai,
     state.announcedCombos.ai.length,
     state.announcedCombos.player,
     state.canDeclare.ai,
+    state.trump,
+    state.dealer,
     showToast,
   ]);
 
@@ -1529,6 +1730,7 @@ export default function App() {
     if (
       currentScreen === 'GAME' &&
       state.phase === 'PLAYING' &&
+      !state.allCombinationsDisabled &&
       state.turn === 'ai' &&
       state.playedCards.length === 1 &&
       state.announcedCombos.ai.length > 0 &&
@@ -1539,41 +1741,43 @@ export default function App() {
     ) {
       const timer = setTimeout(() => {
         const aiCombos = state.announcedCombos.ai;
-        const playerCombos = state.announcedCombos.player;
-        const aiStrongest = aiCombos.reduce((a, b) =>
-          a.strength > b.strength ? a : b
-        );
-        const playerStrongest =
-          playerCombos.length > 0
-            ? playerCombos.reduce((a, b) => (a.strength > b.strength ? a : b))
-            : null;
+        const playerCombos = mergeUniqueCombos(state.declaredCombos.player, state.announcedCombos.player);
+        const aiStrongest = getStrongestCombo(aiCombos);
+        const playerStrongest = getStrongestCombo(playerCombos);
 
-        const canShow = !playerStrongest || aiStrongest.strength > playerStrongest.strength;
+        const canShow = Boolean(
+          aiStrongest &&
+            (!playerStrongest ||
+              compareCombinations(aiStrongest, playerStrongest, state.trump, state.dealer === 'player') > 0)
+        );
         if (!canShow) {
           setState((prev) => ({
             ...prev,
             announcedCombos: { ...prev.announcedCombos, ai: [] },
             hasShownCombos: { ...prev.hasShownCombos, ai: true },
+            canShow: { ...prev.canShow, ai: false },
           }));
           return;
         }
 
+        const totalAiPoints = aiCombos.reduce((sum, c) => sum + c.points, 0);
+        const prevPlayerDeclaredPoints = state.declaredCombos.player.reduce((sum, c) => sum + c.points, 0);
+        const badge = formatComboBadges(aiCombos, false) || translateCombo(aiStrongest!.type);
         setShowingCombos((prev) => ({ ...prev, ai: true }));
         setState((prev) => ({ ...prev, isShowingCombo: true }));
-        showToast(
-          `AI показал ${translateCombo(aiStrongest.type, aiStrongest.highRank, true)} (+${aiStrongest.points})`
-        );
+        showToast(`AI показал: ${badge} (+${totalAiPoints})`);
 
         setTimeout(() => {
           setShowingCombos((prev) => ({ ...prev, ai: false }));
           setState((prev) => ({
             ...prev,
             isShowingCombo: false,
-            declaredCombos: { ...prev.declaredCombos, ai: aiCombos },
+            announcedCombos: { ai: aiCombos, player: [] },
+            declaredCombos: { ai: aiCombos, player: [] },
             hasShownCombos: { ...prev.hasShownCombos, ai: true },
-            aiRoundScore:
-              prev.aiRoundScore + aiCombos.reduce((sum, c) => sum + c.points, 0),
-            announcedCombos: { ...prev.announcedCombos, player: [] },
+            canShow: { ...prev.canShow, ai: false },
+            aiRoundScore: prev.aiRoundScore + totalAiPoints,
+            playerRoundScore: Math.max(0, prev.playerRoundScore - prevPlayerDeclaredPoints),
           }));
         }, 2200);
       }, 450);
@@ -1585,13 +1789,17 @@ export default function App() {
     settings.botsEnabled,
     currentScreen,
     state.phase,
+    state.allCombinationsDisabled,
     state.turn,
     state.playedCards.length,
     state.announcedCombos,
+    state.declaredCombos.player,
     state.hasShownCombos.ai,
     state.isShowingCombo,
     state.hasConfirmedGrowth.ai,
     state.canShow.ai,
+    state.trump,
+    state.dealer,
     showToast,
   ]);
 
@@ -1788,7 +1996,8 @@ export default function App() {
         state.declaredCombos.ai,
         finalWinner,
         state.blotDeclared,
-        state.allCombinationsDisabled
+        state.allCombinationsDisabled,
+        state.dealer === 'ai' ? 'player' : 'ai'
       );
 
       setState((prev) => {
@@ -1900,13 +2109,65 @@ export default function App() {
     (t) => t.winner === 'player'
   ).length;
   const aiTricksWon = activeState.playedCards.filter((t) => t.winner === 'ai').length;
+  const playerShowableCombos = mergeUniqueCombos(
+    activeState.announcedCombos.player,
+    activeState.combos.player
+  );
   const isShowButtonVisible =
     activeState.phase === 'PLAYING' &&
-    activeState.playedCards.length === 1 &&
-    activeState.announcedCombos.player.length > 0 &&
+    !activeState.allCombinationsDisabled &&
+    activeState.playedCards.length <= 1 &&
     !activeState.hasShownCombos.player &&
     activeState.turn === 'player' &&
-    activeState.canShow.player;
+    activeState.canShow.player &&
+    playerShowableCombos.length > 0;
+
+  const playerComboBadge = formatComboBadges(
+    activeState.declaredCombos.player.length > 0
+      ? activeState.declaredCombos.player
+      : activeState.announcedCombos.player,
+    activeState.blotDeclared.player
+  );
+  const aiComboBadge = formatComboBadges(
+    activeState.declaredCombos.ai.length > 0
+      ? activeState.declaredCombos.ai
+      : activeState.announcedCombos.ai,
+    activeState.blotDeclared.ai
+  );
+
+  const revealedComboBanner = useMemo(() => {
+    if (showingCombos.ai) {
+      const combos =
+        activeState.declaredCombos.ai.length > 0
+          ? activeState.declaredCombos.ai
+          : activeState.announcedCombos.ai;
+      const cards = parseComboCards(combos);
+      const label = formatComboBadges(combos, false);
+      if (cards.length > 0 && label) {
+        return { ownerLabel: opponentLabel, label, cards, isMine: false };
+      }
+    }
+    if (showingCombos.player) {
+      const combos =
+        activeState.declaredCombos.player.length > 0
+          ? activeState.declaredCombos.player
+          : activeState.announcedCombos.player;
+      const cards = parseComboCards(combos);
+      const label = formatComboBadges(combos, false);
+      if (cards.length > 0 && label) {
+        return { ownerLabel: 'Вы', label, cards, isMine: true };
+      }
+    }
+    return null;
+  }, [
+    showingCombos.ai,
+    showingCombos.player,
+    activeState.declaredCombos.ai,
+    activeState.announcedCombos.ai,
+    activeState.declaredCombos.player,
+    activeState.announcedCombos.player,
+    opponentLabel,
+  ]);
 
   const handleGoLobby = useCallback(() => {
     exitGameImmersiveMode();
@@ -2203,24 +2464,8 @@ export default function App() {
             hideScores={settings.scorePanelAnchor === 'hidden'}
             playerLabel={playerShortLabel}
             opponentLabel={opponentLabel}
-            aiComboLabel={
-              activeState.declaredCombos.ai.length > 0
-                ? activeState.declaredCombos.ai.map((c) => translateCombo(c.type)).join(' + ')
-                : activeState.announcedCombos.ai.length > 0
-                ? activeState.announcedCombos.ai.map((c) => translateCombo(c.type)).join(' + ')
-                : null
-            }
-            playerComboLabel={
-              activeState.declaredCombos.player.length > 0
-                ? activeState.declaredCombos.player
-                    .map((c) => translateCombo(c.type))
-                    .join(' + ')
-                : activeState.announcedCombos.player.length > 0
-                ? activeState.announcedCombos.player
-                    .map((c) => translateCombo(c.type))
-                    .join(' + ')
-                : null
-            }
+            aiComboLabel={aiComboBadge}
+            playerComboLabel={playerComboBadge}
           />
 
           {/* Open Mobile Felt Area (right of sidebar) */}
@@ -2547,6 +2792,35 @@ export default function App() {
                   );
                 })()}
               </div>
+
+              {/* Revealed Combination Cards Overlay (Mobile) */}
+              <AnimatePresence>
+                {revealedComboBanner && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -8, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -8, scale: 0.96 }}
+                    transition={{ duration: 0.18 }}
+                    className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-[#1b1f2a]/95 border border-amber-400/50 rounded-2xl px-3.5 py-2 shadow-2xl flex flex-col items-center gap-1.5 max-w-[92vw]"
+                  >
+                    <div className="text-[11px] font-bold text-amber-300 whitespace-nowrap">
+                      {revealedComboBanner.ownerLabel}: {revealedComboBanner.label}
+                    </div>
+                    <div className="flex items-center justify-center gap-1 flex-wrap">
+                      {revealedComboBanner.cards.map((c) => (
+                        <div key={c.id} className="scale-[0.78] -mx-1.5 -my-2">
+                          <Card
+                            card={c}
+                            compact
+                            isShowingCombo
+                            showBottomIndex={settings.showBottomIndex}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Conflict Growth Selection */}
@@ -2622,7 +2896,7 @@ export default function App() {
                     onClick={handleShowCombos}
                     className="px-4 py-1 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold uppercase tracking-wider shadow-lg cursor-pointer"
                   >
-                    Показать {translateCombo(activeState.announcedCombos.player[0].type)}
+                    Показать {formatComboBadges(playerShowableCombos, false) || 'комбинацию'}
                   </button>
                 )}
 
@@ -2635,9 +2909,8 @@ export default function App() {
                           (type !== 'Hundred' && type !== 'Carre')
                       )
                       .map((type) => {
-                        const hasType = activeState.combos.player.some(
-                          (c) => c.type === type
-                        );
+                        const ofType = activeState.combos.player.filter((c) => c.type === type);
+                        const hasType = ofType.length > 0;
                         const isDeclared = activeState.announcedCombos.player.some(
                           (ac) => ac.type === type
                         );
@@ -2655,7 +2928,9 @@ export default function App() {
                                 : 'bg-[#181b24] text-slate-600 cursor-not-allowed'
                             }`}
                           >
-                            {translateCombo(type)}
+                            {ofType.length > 1
+                              ? `${ofType.length}× ${translateCombo(type)}`
+                              : translateCombo(type)}
                           </button>
                         );
                       })}
@@ -2685,8 +2960,7 @@ export default function App() {
                     activeState.turn === 'player' &&
                     activeState.phase === 'PLAYING' &&
                     !activeState.currentTrick.player &&
-                    !activeState.isShowingCombo &&
-                    !isShowButtonVisible;
+                    !activeState.isShowingCombo;
                   const isCardValid =
                     canMove &&
                     canPlayCard(
@@ -2698,9 +2972,10 @@ export default function App() {
 
                   const isShowing =
                     showingCombos.player &&
-                    activeState.announcedCombos.player.some((c) =>
-                      c.cardIds?.includes(card.id)
-                    );
+                    mergeUniqueCombos(
+                      activeState.declaredCombos.player,
+                      activeState.announcedCombos.player
+                    ).some((c) => c.cardIds?.includes(card.id));
 
                   const isDimmed =
                     (activeState.isShowingCombo && !isShowing) ||
@@ -2757,13 +3032,7 @@ export default function App() {
               isBidder={activeState.bidder === 'ai'}
               trump={activeState.trump}
               tricksWon={aiTricksWon}
-              announcedComboLabel={
-                activeState.announcedCombos.ai.length > 0
-                  ? activeState.announcedCombos.ai
-                      .map((c) => translateCombo(c.type))
-                      .join(' + ')
-                  : null
-              }
+              announcedComboLabel={aiComboBadge}
             />
 
             <SegmentedAvatar
@@ -2784,13 +3053,7 @@ export default function App() {
               isBidder={activeState.bidder === 'player'}
               trump={activeState.trump}
               tricksWon={playerTricksWon}
-              announcedComboLabel={
-                activeState.announcedCombos.player.length > 0
-                  ? activeState.announcedCombos.player
-                      .map((c) => translateCombo(c.type))
-                      .join(' + ')
-                  : null
-              }
+              announcedComboLabel={playerComboBadge}
             />
           </div>
 
@@ -3105,6 +3368,35 @@ export default function App() {
                 );
               })()}
             </div>
+
+            {/* Revealed Combination Cards Overlay (Desktop) */}
+            <AnimatePresence>
+              {revealedComboBanner && (
+                <motion.div
+                  initial={{ opacity: 0, y: -10, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -10, scale: 0.96 }}
+                  transition={{ duration: 0.18 }}
+                  className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-[#1b1f2a]/95 border border-amber-400/50 rounded-2xl px-4 py-2.5 shadow-2xl flex flex-col items-center gap-2 max-w-[90vw]"
+                >
+                  <div className="text-xs font-bold text-amber-300 whitespace-nowrap">
+                    {revealedComboBanner.ownerLabel}: {revealedComboBanner.label}
+                  </div>
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                    {revealedComboBanner.cards.map((c) => (
+                      <div key={c.id} className="scale-[0.88] -mx-0.5 -my-1">
+                        <Card
+                          card={c}
+                          compact
+                          isShowingCombo
+                          showBottomIndex={settings.showBottomIndex}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Conflict Growth Selection */}
@@ -3181,7 +3473,7 @@ export default function App() {
                   onClick={handleShowCombos}
                   className="px-5 py-1.5 rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold uppercase tracking-wider shadow-lg cursor-pointer"
                 >
-                  Показать {translateCombo(activeState.announcedCombos.player[0].type)}
+                  Показать {formatComboBadges(playerShowableCombos, false) || 'комбинацию'}
                 </button>
               )}
 
@@ -3194,7 +3486,8 @@ export default function App() {
                         (type !== 'Hundred' && type !== 'Carre')
                     )
                     .map((type) => {
-                      const hasType = activeState.combos.player.some((c) => c.type === type);
+                      const ofType = activeState.combos.player.filter((c) => c.type === type);
+                      const hasType = ofType.length > 0;
                       const isDeclared = activeState.announcedCombos.player.some(
                         (ac) => ac.type === type
                       );
@@ -3212,7 +3505,9 @@ export default function App() {
                               : 'bg-[#181b24] text-slate-600 cursor-not-allowed'
                           }`}
                         >
-                          {translateCombo(type)}
+                          {ofType.length > 1
+                            ? `${ofType.length}× ${translateCombo(type)}`
+                            : translateCombo(type)}
                         </button>
                       );
                     })}
@@ -3248,8 +3543,7 @@ export default function App() {
                   activeState.turn === 'player' &&
                   activeState.phase === 'PLAYING' &&
                   !activeState.currentTrick.player &&
-                  !activeState.isShowingCombo &&
-                  !isShowButtonVisible;
+                  !activeState.isShowingCombo;
                 const isCardValid =
                   canMove &&
                   canPlayCard(
@@ -3261,9 +3555,10 @@ export default function App() {
 
                 const isShowing =
                   showingCombos.player &&
-                  activeState.announcedCombos.player.some((c) =>
-                    c.cardIds?.includes(card.id)
-                  );
+                  mergeUniqueCombos(
+                    activeState.declaredCombos.player,
+                    activeState.announcedCombos.player
+                  ).some((c) => c.cardIds?.includes(card.id));
 
                 const isDimmed =
                   (activeState.isShowingCombo && !isShowing) ||

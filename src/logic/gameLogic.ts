@@ -67,15 +67,44 @@ export const canPlayCard = (card: Card, hand: Card[], leadCard: Card | undefined
   return { valid: true };
 };
 
-export const detectCombos = (hand: Card[], trump: TrumpType | null, allowHighCombos: boolean = true, allCombinationsDisabled: boolean = false): Combination[] => {
+export const SEQUENCE_RANK_ORDER: string[] = [
+  '7',
+  '8',
+  Rank.NINE,
+  Rank.TEN,
+  Rank.JACK,
+  Rank.QUEEN,
+  Rank.KING,
+  Rank.ACE,
+];
+
+export const hasBlotInHand = (
+  hand: Card[],
+  trump: TrumpType | null,
+  allCombinationsDisabled: boolean = false
+): boolean => {
+  if (allCombinationsDisabled || !trump || trump === TrumpType.NO_TRUMP) {
+    return false;
+  }
+  const trumpSuit = trump.toString();
+  const hasKing = hand.some((c) => c.suit.toString() === trumpSuit && c.rank === Rank.KING);
+  const hasQueen = hand.some((c) => c.suit.toString() === trumpSuit && c.rank === Rank.QUEEN);
+  return hasKing && hasQueen;
+};
+
+export const detectCombos = (
+  hand: Card[],
+  trump: TrumpType | null,
+  allowHighCombos: boolean = true,
+  allCombinationsDisabled: boolean = false
+): Combination[] => {
   if (allCombinationsDisabled) return [];
   const combos: Combination[] = [];
-  const rankOrder = [Rank.NINE, Rank.TEN, Rank.JACK, Rank.QUEEN, Rank.KING, Rank.ACE];
-  
-  // 1. Carre (4 of a kind)
+
+  // 1. Carre (4 of a kind): 4 Jacks = 200, 4 Nines = 150, 4 Aces/10/Kings/Queens = 100
   if (allowHighCombos) {
     const rankCounts: Record<string, Card[]> = {};
-    hand.forEach(c => {
+    hand.forEach((c) => {
       rankCounts[c.rank] = rankCounts[c.rank] || [];
       rankCounts[c.rank].push(c);
     });
@@ -83,49 +112,51 @@ export const detectCombos = (hand: Card[], trump: TrumpType | null, allowHighCom
     Object.entries(rankCounts).forEach(([rank, cards]) => {
       if (cards.length === 4) {
         let points = 100;
-        const isNoTrump = trump === TrumpType.NO_TRUMP;
-        
-        if (isNoTrump) {
-          if (rank === Rank.ACE) points = 190;
-          else if (rank === Rank.NINE) points = 0;
-          else points = 100;
-        } else {
-          if (rank === Rank.JACK) points = 200;
-          else if (rank === Rank.NINE) points = 150;
-          else points = 100;
-        }
-        
+        if (rank === Rank.JACK) points = 200;
+        else if (rank === Rank.NINE) points = 150;
+        else points = 100;
+
+        const rankIdx = SEQUENCE_RANK_ORDER.indexOf(rank);
         combos.push({
           type: 'Carre',
           points,
-          rankOrder: rankOrder.indexOf(rank as Rank),
+          rankOrder: rankIdx,
           highRank: rank as Rank,
-          strength: 10000 + points + rankOrder.indexOf(rank as Rank),
-          cardIds: cards.map(c => c.id)
+          strength: 10000 + points * 10 + rankIdx,
+          cardIds: cards.map((c) => c.id),
         });
       }
     });
   }
 
-  // 2. Sequences (Terz, Fifty, Hundred)
+  // 2. Sequences (Terz, Fifty, Hundred) with 7-8-9-10-J-Q-K-A order,
+  // splitting each suit into maximal contiguous runs so cards are never duplicated
   const suitGroups: Record<Suit, Card[]> = {
     [Suit.HEARTS]: [],
     [Suit.DIAMONDS]: [],
     [Suit.CLUBS]: [],
     [Suit.SPADES]: [],
   };
-  hand.forEach(c => suitGroups[c.suit].push(c));
+  hand.forEach((c) => suitGroups[c.suit].push(c));
 
   Object.entries(suitGroups).forEach(([suit, cards]) => {
-    const sorted = cards.sort((a, b) => rankOrder.indexOf(a.rank) - rankOrder.indexOf(b.rank));
+    const sorted = [...cards].sort(
+      (a, b) => SEQUENCE_RANK_ORDER.indexOf(a.rank) - SEQUENCE_RANK_ORDER.indexOf(b.rank)
+    );
     let currentSeq: Card[] = [];
-    
+
     for (let i = 0; i < sorted.length; i++) {
-      if (currentSeq.length > 0 && rankOrder.indexOf(sorted[i].rank) === rankOrder.indexOf(currentSeq[currentSeq.length - 1].rank) + 1) {
+      const currIdx = SEQUENCE_RANK_ORDER.indexOf(sorted[i].rank);
+      const prevIdx =
+        currentSeq.length > 0
+          ? SEQUENCE_RANK_ORDER.indexOf(currentSeq[currentSeq.length - 1].rank)
+          : -1;
+
+      if (currentSeq.length > 0 && currIdx === prevIdx + 1) {
         currentSeq.push(sorted[i]);
       } else {
         if (currentSeq.length >= 3) {
-          const combo = createSeqCombo(currentSeq, suit as Suit, rankOrder, trump);
+          const combo = createSeqCombo(currentSeq, suit as Suit, trump);
           if (allowHighCombos || combo.type !== 'Hundred') {
             combos.push(combo);
           }
@@ -134,7 +165,7 @@ export const detectCombos = (hand: Card[], trump: TrumpType | null, allowHighCom
       }
     }
     if (currentSeq.length >= 3) {
-      const combo = createSeqCombo(currentSeq, suit as Suit, rankOrder, trump);
+      const combo = createSeqCombo(currentSeq, suit as Suit, trump);
       if (allowHighCombos || combo.type !== 'Hundred') {
         combos.push(combo);
       }
@@ -144,22 +175,25 @@ export const detectCombos = (hand: Card[], trump: TrumpType | null, allowHighCom
   return combos;
 };
 
-const createSeqCombo = (seq: Card[], suit: Suit, rankOrder: Rank[], trump: TrumpType | null): Combination => {
+const createSeqCombo = (seq: Card[], suit: Suit, trump: TrumpType | null): Combination => {
   const len = seq.length;
   const highRank = seq[len - 1].rank;
-  const rankIdx = rankOrder.indexOf(highRank);
-  
+  const rankIdx = SEQUENCE_RANK_ORDER.indexOf(highRank);
+
   let type: 'Terz' | 'Fifty' | 'Hundred' = 'Terz';
   let points = 20;
-  if (len === 4) { type = 'Fifty'; points = 50; }
-  if (len >= 5) { type = 'Hundred'; points = 100; }
+  if (len === 4) {
+    type = 'Fifty';
+    points = 50;
+  }
+  if (len >= 5) {
+    type = 'Hundred';
+    points = 100;
+  }
 
-  // Strength calculation: 
-  // Length is most important (len * 1000)
-  // Rank is second (rankIdx * 10)
-  // Trump suit gives a small bonus (+5)
+  // Strength hierarchy: points -> highest card rank -> trump suit
   const isTrump = trump !== null && suit.toString() === trump.toString();
-  const strength = (len * 1000) + (rankIdx * 10) + (isTrump ? 5 : 0);
+  const strength = points * 100 + rankIdx * 10 + (isTrump ? 5 : 0);
 
   return {
     type,
@@ -168,8 +202,43 @@ const createSeqCombo = (seq: Card[], suit: Suit, rankOrder: Rank[], trump: Trump
     suit,
     highRank,
     strength,
-    cardIds: seq.map(c => c.id)
+    cardIds: seq.map((c) => c.id),
   };
+};
+
+export const getStrongestCombo = (combos: Combination[]): Combination | null => {
+  if (combos.length === 0) return null;
+  return combos.reduce((best, curr) => {
+    if (curr.points !== best.points) return curr.points > best.points ? curr : best;
+    if (curr.rankOrder !== best.rankOrder) return curr.rankOrder > best.rankOrder ? curr : best;
+    if (curr.strength !== best.strength) return curr.strength > best.strength ? curr : best;
+    return best;
+  });
+};
+
+/**
+ * Compares two combinations: points -> highest card -> trump suit -> first turn.
+ * Returns > 0 if `a` wins, < 0 if `b` wins, 0 if completely tied without turn tie-breaker.
+ */
+export const compareCombinations = (
+  a: Combination,
+  b: Combination,
+  trump: TrumpType | null,
+  isAFirstTurn?: boolean
+): number => {
+  if (a.points !== b.points) return a.points - b.points;
+  if (a.type === 'Carre' && b.type !== 'Carre') return 1;
+  if (b.type === 'Carre' && a.type !== 'Carre') return -1;
+  if (a.rankOrder !== b.rankOrder) return a.rankOrder - b.rankOrder;
+
+  const aIsTrump = Boolean(trump && a.suit && a.suit.toString() === trump.toString());
+  const bIsTrump = Boolean(trump && b.suit && b.suit.toString() === trump.toString());
+  if (aIsTrump !== bIsTrump) return aIsTrump ? 1 : -1;
+
+  if (typeof isAFirstTurn === 'boolean') {
+    return isAFirstTurn ? 1 : -1;
+  }
+  return 0;
 };
 
 export const resolveTrick = (playerCard: Card, aiCard: Card, trump: TrumpType, leadSuit: Suit): 'player' | 'ai' => {
@@ -185,7 +254,8 @@ export const calculateRoundScore = (
   aiCombos: Combination[],
   lastWinner: 'player' | 'ai',
   blotDeclared: { player: boolean; ai: boolean },
-  allCombinationsDisabled: boolean = false
+  allCombinationsDisabled: boolean = false,
+  firstMover?: 'player' | 'ai'
 ) => {
   if (allCombinationsDisabled) {
     blotDeclared = { player: false, ai: false };
@@ -194,9 +264,6 @@ export const calculateRoundScore = (
   }
   let pPoints = 0;
   let aPoints = 0;
-
-  const pTricks = playedTricks.filter(t => t.winner === 'player').length;
-  const aTricks = playedTricks.filter(t => t.winner === 'ai').length;
 
   playedTricks.forEach(t => {
     const val = getCardValue(t.player.rank, t.player.suit, trump) + getCardValue(t.ai.rank, t.ai.suit, trump);
@@ -227,44 +294,39 @@ export const calculateRoundScore = (
   if (pPoints === 0 && aPoints > 0) aPoints += 21;
   if (aPoints === 0 && pPoints > 0) pPoints += 21;
 
-  // Combinations: only strongest counts
+  // Combinations: compare strongest vs strongest (points -> rank -> trump -> first turn),
+  // and award ALL combinations of the winning side (including multiple Terzes).
   let pComboPoints = 0;
   let aComboPoints = 0;
   let pAwardedCombos: { type: string; points: number; highRank?: Rank }[] = [];
   let aAwardedCombos: { type: string; points: number; highRank?: Rank }[] = [];
 
-  const allCombos = [
-    ...playerCombos.map(c => ({ ...c, owner: 'player' as const })),
-    ...aiCombos.map(c => ({ ...c, owner: 'ai' as const }))
-  ];
+  const pStrongest = getStrongestCombo(playerCombos);
+  const aStrongest = getStrongestCombo(aiCombos);
 
-  if (allCombos.length > 0) {
-    const sorted = allCombos.sort((a, b) => b.strength - a.strength);
-    const strongest = sorted[0];
-    const secondStrongest = sorted.length > 1 ? sorted[1] : null;
-
-    if (!secondStrongest || strongest.strength > secondStrongest.strength) {
-      if (strongest.owner === 'player') {
-        pComboPoints = playerCombos.reduce((sum, c) => sum + c.points, 0);
-        pAwardedCombos = playerCombos.map(c => ({ type: c.type, points: c.points, highRank: c.highRank }));
-      } else {
-        aComboPoints = aiCombos.reduce((sum, c) => sum + c.points, 0);
-        aAwardedCombos = aiCombos.map(c => ({ type: c.type, points: c.points, highRank: c.highRank }));
-      }
-    } else if (strongest.strength === secondStrongest.strength) {
-      if (strongest.owner === secondStrongest.owner) {
-        if (strongest.owner === 'player') {
-          pComboPoints = playerCombos.reduce((sum, c) => sum + c.points, 0);
-          pAwardedCombos = playerCombos.map(c => ({ type: c.type, points: c.points, highRank: c.highRank }));
-        } else {
-          aComboPoints = aiCombos.reduce((sum, c) => sum + c.points, 0);
-          aAwardedCombos = aiCombos.map(c => ({ type: c.type, points: c.points, highRank: c.highRank }));
-        }
-      }
+  if (pStrongest && !aStrongest) {
+    pComboPoints = playerCombos.reduce((sum, c) => sum + c.points, 0);
+    pAwardedCombos = playerCombos.map((c) => ({ type: c.type, points: c.points, highRank: c.highRank }));
+  } else if (!pStrongest && aStrongest) {
+    aComboPoints = aiCombos.reduce((sum, c) => sum + c.points, 0);
+    aAwardedCombos = aiCombos.map((c) => ({ type: c.type, points: c.points, highRank: c.highRank }));
+  } else if (pStrongest && aStrongest) {
+    const cmp = compareCombinations(
+      pStrongest,
+      aStrongest,
+      trump,
+      firstMover ? firstMover === 'player' : undefined
+    );
+    if (cmp > 0) {
+      pComboPoints = playerCombos.reduce((sum, c) => sum + c.points, 0);
+      pAwardedCombos = playerCombos.map((c) => ({ type: c.type, points: c.points, highRank: c.highRank }));
+    } else if (cmp < 0) {
+      aComboPoints = aiCombos.reduce((sum, c) => sum + c.points, 0);
+      aAwardedCombos = aiCombos.map((c) => ({ type: c.type, points: c.points, highRank: c.highRank }));
     }
   }
 
-  // Blot is separate (only in Trump mode)
+  // Blot is separate (always awarded in Trump mode regardless of who won other combos)
   if (!isNoTrump) {
     if (blotDeclared.player) {
       pComboPoints += 20;

@@ -15,7 +15,13 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { Card, Combination, Rank, Suit, TrumpType } from '../types';
-import { createDeck, calculateRoundScore, resolveTrick } from '../logic/gameLogic';
+import {
+  createDeck,
+  calculateRoundScore,
+  compareCombinations,
+  getStrongestCombo,
+  resolveTrick,
+} from '../logic/gameLogic';
 import { getCardValue } from '../constants';
 import {
   CreateRoomDebugFields,
@@ -983,19 +989,17 @@ export const onlinePassTrump = async (
 export const onlineAnnounceCombo = async (
   room: OnlineRoomDoc,
   myRole: RoomRole,
-  chosen: Combination
-): Promise<void> => {
-  if (room.status !== 'playing') return;
+  chosenCombos: Combination[]
+): Promise<boolean> => {
+  if (room.status !== 'playing' || chosenCombos.length === 0) return false;
   const path = `rooms/${room.roomCode}`;
   const ref = doc(db, 'rooms', room.roomCode);
-  const hierarchy: Record<Combination['type'], number> = {
-    Terz: 1,
-    Fifty: 2,
-    Hundred: 3,
-    Carre: 4,
-  };
+  const sanitized = sanitizeComboList(chosenCombos);
+  const myStrongest = getStrongestCombo(sanitized);
+  if (!myStrongest) return false;
 
   try {
+    let didWrite = false;
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) return;
@@ -1010,9 +1014,12 @@ export const onlineAnnounceCombo = async (
       }
       const oppList =
         myRole === 'host' ? live.combos.guestAnnounced : live.combos.hostAnnounced;
-      const oppStrongest = oppList.length > 0 ? oppList[0] : null;
+      const oppStrongest = getStrongestCombo(oppList);
+      const trump = (live.round.trump || null) as TrumpType | null;
+      const firstRole: RoomRole = live.round.dealerRole === 'host' ? 'guest' : 'host';
       const clearOpp = Boolean(
-        oppStrongest && hierarchy[chosen.type] > hierarchy[oppStrongest.type]
+        oppStrongest &&
+          compareCombinations(myStrongest, oppStrongest, trump, myRole === firstRole) > 0
       );
 
       tx.update(ref, {
@@ -1020,34 +1027,49 @@ export const onlineAnnounceCombo = async (
           ...live.combos,
           ...(myRole === 'host'
             ? {
-                hostAnnounced: sanitizeComboList([chosen]),
+                hostAnnounced: sanitized,
                 ...(clearOpp ? { guestAnnounced: [] } : {}),
               }
             : {
-                guestAnnounced: sanitizeComboList([chosen]),
+                guestAnnounced: sanitized,
                 ...(clearOpp ? { hostAnnounced: [] } : {}),
               }),
         },
         updatedAt: serverTimestamp(),
       });
+      didWrite = true;
     });
+    return didWrite;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'onlineAnnounceCombo:updateRoom',
+      path,
+      room
+    );
   }
 };
 
 export const onlineShowCombos = async (
   room: OnlineRoomDoc,
   myRole: RoomRole,
-  myAnnounced: Combination[]
-): Promise<void> => {
-  if (room.status !== 'playing') return;
+  myCombos: Combination[]
+): Promise<{ shown: boolean; lostToOpponent: boolean; totalPoints: number }> => {
+  if (room.status !== 'playing' || myCombos.length === 0) {
+    return { shown: false, lostToOpponent: false, totalPoints: 0 };
+  }
   const path = `rooms/${room.roomCode}`;
   const ref = doc(db, 'rooms', room.roomCode);
-  const sanitized = sanitizeComboList(myAnnounced);
+  const sanitized = sanitizeComboList(myCombos);
+  const myStrongest = getStrongestCombo(sanitized);
+  if (!myStrongest) {
+    return { shown: false, lostToOpponent: false, totalPoints: 0 };
+  }
   const totalPoints = sanitized.reduce((s, c) => s + c.points, 0);
 
   try {
+    let result = { shown: false, lostToOpponent: false, totalPoints };
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists()) return;
@@ -1057,10 +1079,44 @@ export const onlineShowCombos = async (
       if (
         live.status !== 'playing' ||
         live.round.phase !== 'PLAYING' ||
-        live.board.playedCards.length !== 1 ||
+        live.board.playedCards.length > 1 ||
         live.round.turnRole !== myRole ||
         alreadyShown
       ) {
+        return;
+      }
+
+      const oppDeclared =
+        myRole === 'host' ? live.combos.guestDeclared : live.combos.hostDeclared;
+      const oppDeclaredPoints = oppDeclared.reduce((sum, c) => sum + c.points, 0);
+      const oppPool = [
+        ...oppDeclared,
+        ...(myRole === 'host' ? live.combos.guestAnnounced : live.combos.hostAnnounced),
+      ];
+      const oppStrongest = getStrongestCombo(oppPool);
+      const trump = (live.round.trump || null) as TrumpType | null;
+      const firstRole: RoomRole = live.round.dealerRole === 'host' ? 'guest' : 'host';
+      const winsComparison =
+        !oppStrongest ||
+        compareCombinations(myStrongest, oppStrongest, trump, myRole === firstRole) > 0;
+
+      if (!winsComparison) {
+        tx.update(ref, {
+          combos: {
+            ...live.combos,
+            ...(myRole === 'host'
+              ? { hostAnnounced: [], hostDeclared: [] }
+              : { guestAnnounced: [], guestDeclared: [] }),
+          },
+          flags: {
+            ...live.flags,
+            ...(myRole === 'host'
+              ? { hostCanShow: false, hostCanDeclare: false }
+              : { guestCanShow: false, guestCanDeclare: false }),
+          },
+          updatedAt: serverTimestamp(),
+        });
+        result = { shown: false, lostToOpponent: true, totalPoints: 0 };
         return;
       }
 
@@ -1068,26 +1124,50 @@ export const onlineShowCombos = async (
         scores: {
           ...live.scores,
           ...(myRole === 'host'
-            ? { hostRoundScore: live.scores.hostRoundScore + totalPoints }
-            : { guestRoundScore: live.scores.guestRoundScore + totalPoints }),
+            ? {
+                hostRoundScore: live.scores.hostRoundScore + totalPoints,
+                guestRoundScore: Math.max(0, live.scores.guestRoundScore - oppDeclaredPoints),
+              }
+            : {
+                guestRoundScore: live.scores.guestRoundScore + totalPoints,
+                hostRoundScore: Math.max(0, live.scores.hostRoundScore - oppDeclaredPoints),
+              }),
         },
         combos: {
           ...live.combos,
           ...(myRole === 'host'
-            ? { hostDeclared: sanitized, guestAnnounced: [] }
-            : { guestDeclared: sanitized, hostAnnounced: [] }),
+            ? {
+                hostAnnounced: sanitized,
+                hostDeclared: sanitized,
+                guestAnnounced: [],
+                guestDeclared: [],
+              }
+            : {
+                guestAnnounced: sanitized,
+                guestDeclared: sanitized,
+                hostAnnounced: [],
+                hostDeclared: [],
+              }),
         },
         flags: {
           ...live.flags,
           ...(myRole === 'host'
-            ? { hostHasShown: true }
-            : { guestHasShown: true }),
+            ? { hostHasShown: true, hostCanShow: false, hostCanDeclare: false }
+            : { guestHasShown: true, guestCanShow: false, guestCanDeclare: false }),
         },
         updatedAt: serverTimestamp(),
       });
+      result = { shown: true, lostToOpponent: false, totalPoints };
     });
+    return result;
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    rethrowWithRoomWriteDebug(
+      error,
+      OperationType.UPDATE,
+      'onlineShowCombos:updateRoom',
+      path,
+      room
+    );
   }
 };
 
@@ -1255,6 +1335,8 @@ export const onlineResolveTrick = async (room: OnlineRoomDoc): Promise<void> => 
           ai: t.guest,
           winner: (t.winnerRole === 'host' ? 'player' : 'ai') as 'player' | 'ai',
         }));
+        const firstMoverRole: 'player' | 'ai' =
+          live.round.dealerRole === 'host' ? 'ai' : 'player';
         const result = calculateRoundScore(
           mappedTricks,
           trump,
@@ -1263,7 +1345,8 @@ export const onlineResolveTrick = async (room: OnlineRoomDoc): Promise<void> => 
           live.combos.guestDeclared,
           winnerRole === 'host' ? 'player' : 'ai',
           { player: live.flags.hostBlot, ai: live.flags.guestBlot },
-          live.config.allCombinationsDisabled
+          live.config.allCombinationsDisabled,
+          firstMoverRole
         );
 
         if (result.isBait) {

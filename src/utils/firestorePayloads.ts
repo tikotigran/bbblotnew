@@ -195,7 +195,7 @@ export function sanitizeCard(card: Card): Card {
 }
 
 export function sanitizeComboList(list: Combination[]): Combination[] {
-  return list.slice(0, 4).map((c) => ({
+  return list.slice(0, 6).map((c) => ({
     type: c.type,
     points: c.points,
     rankOrder: c.rankOrder,
