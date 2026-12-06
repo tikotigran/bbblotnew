@@ -522,7 +522,7 @@ export default function App() {
       .finally(() => setRoomAction(null));
   }, [pendingInviteCode, authReady, firebaseUser, userProfile, showToast]);
 
-  // Host deals Round 1 as soon as Guest joins
+  // Host deals Round 1 as soon as Guest joins (no infinite retry loop on error)
   useEffect(() => {
     if (
       isOnline &&
@@ -531,17 +531,22 @@ export default function App() {
       onlineRoom.round.roundNumber === 0 &&
       myRole === 'host'
     ) {
-      const key = `${onlineRoom.roomCode}-0`;
+      const key = `${onlineRoom.roomCode}-0-${onlineRoomRetryNonce}`;
       if (dealingRoomRef.current === key) return;
       dealingRoomRef.current = key;
-      void dealOnlineRound(onlineRoom, true).catch((err) => {
-        dealingRoomRef.current = null;
-        showToast(getRoomErrorMessage(err, 'Не удалось раздать карты.'));
-      });
+      void dealOnlineRound(onlineRoom, true)
+        .then(() => {
+          setOnlineRoomError(null);
+        })
+        .catch((err) => {
+          const msg = getRoomErrorMessage(err, 'Не удалось раздать карты.');
+          setOnlineRoomError(msg);
+          showToast(msg);
+        });
     } else if (!onlineRoom || onlineRoom.round.roundNumber > 0) {
       dealingRoomRef.current = null;
     }
-  }, [isOnline, onlineRoom, myRole, showToast]);
+  }, [isOnline, onlineRoom, myRole, onlineRoomRetryNonce, showToast]);
 
   // Non-taker automatically draws 3 extra cards after opponent takes trump
   useEffect(() => {
@@ -549,7 +554,8 @@ export default function App() {
       isOnline &&
       onlineRoom &&
       firebaseUser &&
-      onlineRoom.round.pendingExtraDrawRole === myRole
+      onlineRoom.round.pendingExtraDrawRole === myRole &&
+      onlineHand.length > 0
     ) {
       const key = `${onlineRoom.roomCode}-${onlineRoom.round.roundNumber}-${myRole}`;
       if (extraDrawRoomRef.current === key) return;
@@ -930,6 +936,10 @@ export default function App() {
       playChimeSound(true);
       if (isOnline && onlineRoom && firebaseUser) {
         if (player === 'player') {
+          if (onlineHand.length === 0) {
+            showToast('Карты ещё загружаются, подождите секунду…');
+            return;
+          }
           void onlineTakeTrump(onlineRoom, myRole, firebaseUser.uid, onlineHand, trump)
             .then(() => showToast(`Вы взяли козырь ${suitGlyph(trump)}`))
             .catch((err) => showToast(getRoomErrorMessage(err, 'Не удалось выбрать козырь.')));
@@ -3295,10 +3305,13 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Online Room Loading / Waiting Overlay */}
+      {/* Online Room Loading / Waiting / Dealing / Sync Error Overlay */}
       {currentScreen === 'GAME' &&
         onlineRoomCode &&
-        (!onlineRoom || onlineRoom.status === 'waiting') && (
+        (!onlineRoom ||
+          onlineRoom.status === 'waiting' ||
+          (onlineRoom.status === 'playing' && onlineRoom.round.roundNumber === 0) ||
+          Boolean(onlineRoomError)) && (
           <div
             className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[190] flex items-center justify-center p-4"
             role="dialog"
@@ -3309,8 +3322,14 @@ export default function App() {
               <div className="w-12 h-12 rounded-2xl bg-[#e91e63]/15 border border-[#e91e63]/40 flex items-center justify-center mx-auto mb-3 text-[#e91e63]">
                 <Users size={24} />
               </div>
-              <h2 className="text-xl font-bold mb-1">Ожидание игрока</h2>
-              {onlineRoom ? (
+              <h2 className="text-xl font-bold mb-1">
+                {onlineRoom?.status === 'playing'
+                  ? onlineRoomError
+                    ? 'Ошибка раздачи стола'
+                    : 'Раздача карт...'
+                  : 'Ожидание игрока'}
+              </h2>
+              {onlineRoom && onlineRoom.status === 'waiting' ? (
                 <>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300 mb-3">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -3399,7 +3418,13 @@ export default function App() {
                   </div>
                   <p className="text-xs text-slate-400 flex items-center justify-center gap-2">
                     <span className="w-4 h-4 border-2 border-[#e91e63] border-t-transparent rounded-full animate-spin" />
-                    <span>Подключение к столу...</span>
+                    <span>
+                      {onlineRoom?.status === 'playing'
+                        ? myRole === 'host'
+                          ? 'Раздаём карты игрокам...'
+                          : 'Ожидаем раздачу карт от создателя стола...'
+                        : 'Подключение к столу...'}
+                    </span>
                   </p>
                 </div>
               ) : null}
@@ -3449,7 +3474,7 @@ export default function App() {
                 onClick={handleGoLobby}
                 className="w-full py-2.5 bg-[#2e3445] hover:bg-[#3a4156] border border-white/10 rounded-lg text-xs font-bold uppercase tracking-wider text-slate-200 cursor-pointer"
               >
-                Выйти и аннулировать стол
+                {onlineRoom?.status === 'playing' ? 'Выйти в лобби' : 'Выйти и аннулировать стол'}
               </button>
             </div>
           </div>

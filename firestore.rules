@@ -317,8 +317,7 @@ service cloud.firestore {
               get(/databases/$(database)/documents/rooms/$(roomId)).data.guestUid == request.auth.uid
               && request.auth.uid == playerId
             )
-          )
-          && existsAfter(/databases/$(database)/documents/rooms/$(roomId));
+          );
         allow delete: if false;
       }
     }
