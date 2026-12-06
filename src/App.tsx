@@ -271,7 +271,6 @@ export default function App() {
   const recordedMatchRef = useRef<string | null>(null);
   const dealingRoomRef = useRef<string | null>(null);
   const extraDrawRoomRef = useRef<string | null>(null);
-  const cleanedAbandonedRoomsRef = useRef<Set<string>>(new Set());
   const showToastsRef = useRef(settings.showToasts);
 
   useEffect(() => {
@@ -387,8 +386,8 @@ export default function App() {
           setOnlineRoomError(null);
           return;
         }
-        // Ignore transient empty cache snapshots while server sync is pending.
-        if (meta?.fromCache) {
+        // Ignore transient empty cache or pending-write snapshots while server sync is settling.
+        if (meta?.fromCache || meta?.hasPendingWrites) {
           return;
         }
         setOnlineRoom(null);
@@ -446,17 +445,6 @@ export default function App() {
     () => waitingRooms.filter((r) => isWaitingRoomActive(r, presenceNowMs)),
     [waitingRooms, presenceNowMs]
   );
-
-  // Clean up any leftover waiting rooms owned by current user once they are back in the lobby
-  useEffect(() => {
-    if (currentScreen !== 'LOBBY' || !authReady || !firebaseUser || onlineRoomCode) return;
-    for (const room of waitingRooms) {
-      if (room.hostUid === firebaseUser.uid && !cleanedAbandonedRoomsRef.current.has(room.roomCode)) {
-        cleanedAbandonedRoomsRef.current.add(room.roomCode);
-        void cancelWaitingOnlineRoom(room.roomCode, firebaseUser.uid).catch(() => undefined);
-      }
-    }
-  }, [currentScreen, authReady, firebaseUser, onlineRoomCode, waitingRooms]);
 
   // Broadcast host online heartbeat while waiting at table, and best-effort cancel on tab unload
   useEffect(() => {

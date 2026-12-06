@@ -129,7 +129,7 @@ export const createOnlineRoom = async (
 ): Promise<CreateRoomResult> => {
   const currentUser = await requireAuthenticatedUser('создать стол');
   const activeUid = currentUser.uid;
-  const roomCode = generateRoomCode();
+  const roomCode = sanitizeRoomCode(generateRoomCode());
   const path = `rooms/${roomCode}`;
   const ref = doc(db, 'rooms', roomCode);
 
@@ -413,11 +413,12 @@ export const joinOnlineRoom = async (
 };
 
 export const cancelWaitingOnlineRoom = async (
-  roomCode: string,
+  rawCode: string,
   callerUid?: string
 ): Promise<void> => {
   const activeUid = auth.currentUser?.uid || callerUid;
-  if (!activeUid) return;
+  const roomCode = sanitizeRoomCode(rawCode);
+  if (!activeUid || !roomCode) return;
 
   const path = `rooms/${roomCode}`;
   const ref = doc(db, 'rooms', roomCode);
@@ -454,10 +455,11 @@ export const cancelWaitingOnlineRoom = async (
 };
 
 export const touchWaitingRoomHeartbeat = async (
-  roomCode: string,
+  rawCode: string,
   hostUid?: string
 ): Promise<void> => {
   const activeUid = auth.currentUser?.uid || hostUid;
+  const roomCode = sanitizeRoomCode(rawCode);
   if (!activeUid || !roomCode) return;
   try {
     await updateDoc(doc(db, 'rooms', roomCode), {
@@ -474,10 +476,11 @@ export interface RoomSnapshotMeta {
 }
 
 export const subscribeOnlineRoom = (
-  roomCode: string,
+  rawCode: string,
   onData: (room: OnlineRoomDoc | null, meta?: RoomSnapshotMeta) => void,
   onError?: (error: unknown) => void
 ): Unsubscribe => {
+  const roomCode = sanitizeRoomCode(rawCode);
   const path = `rooms/${roomCode}`;
   const ref = doc(db, 'rooms', roomCode);
   return onSnapshot(
@@ -549,11 +552,12 @@ export const subscribeWaitingOnlineRooms = (
 };
 
 export const subscribeMyOnlineHand = (
-  roomCode: string,
+  rawCode: string,
   uid: string,
   onData: (cards: Card[]) => void,
   onError?: (error: unknown) => void
 ): Unsubscribe => {
+  const roomCode = sanitizeRoomCode(rawCode);
   const path = `rooms/${roomCode}/hands/${uid}`;
   const ref = doc(db, 'rooms', roomCode, 'hands', uid);
   return onSnapshot(

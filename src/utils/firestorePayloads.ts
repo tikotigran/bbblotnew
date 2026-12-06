@@ -359,9 +359,11 @@ export function getRoomErrorMessage(error: unknown, fallback: string): string {
     return `Не удалось связаться с сервером${codeSuffix}. Проверьте интернет и попробуйте ещё раз${rawSnippet}.`;
   }
 
-  return message && message.length < 220
-    ? `${displayCode ? `[${displayCode}] ` : ''}${message}`
-    : fallback;
+  return message
+    ? `${displayCode ? `[${displayCode}] ` : ''}${message.slice(0, 320)}`
+    : displayCode
+      ? `[${displayCode}] ${fallback}`
+      : fallback;
 }
 
 export interface CreateRoomPayloadOptions {
